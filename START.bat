@@ -2,29 +2,14 @@
 setlocal
 title AKS VisionX
 
-cd /d "%~dp0"
-
-echo ==========================================
-echo          AKS VisionX STARTING
-echo ==========================================
-echo.
-
-if not exist ".venv-ai\Scripts\python.exe" (
-    echo Python environment not found.
-    echo Please run UPDATE.bat first.
+if not exist "%~dp0.venv-ai\Scripts\python.exe" (
+    echo AKS VisionX is not installed yet. Run the AKS VisionX installer first.
     pause
     exit /b 1
 )
 
-start "AKS VisionX Backend" cmd /k ".venv-ai\Scripts\python.exe manage.py runserver"
-
-timeout /t 3 /nobreak >nul
-
-if exist "frontend\package.json" (
-    start "AKS VisionX Frontend" cmd /k "cd /d "%~dp0frontend" && npm run dev"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\start.ps1" -AppDir "%~dp0"
+if errorlevel 1 (
+    echo AKS VisionX could not start. Check the log files under %%LOCALAPPDATA%%\AKS VisionX\logs.
+    pause
 )
-
-echo.
-echo AKS VisionX started.
-echo.
-pause

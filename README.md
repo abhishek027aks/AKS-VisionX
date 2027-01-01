@@ -1,5 +1,11 @@
 # 🛡️ AKS VisionX
 
+AKS VisionX includes a standalone Windows desktop application. For install and
+camera network details, see [Windows installation](docs/WINDOWS_INSTALLATION.md).
+The GitHub Pages frontend and Android client use a server URL at sign-in; see
+[web and Android access](docs/WEB_AND_ANDROID.md) for private Tailscale setup
+and build instructions.
+
 <p align="center">
   <strong>AI Video Surveillance • NVR • Traffic Intelligence Platform</strong>
 </p>
@@ -262,9 +268,11 @@ System Settings    ✗
 
 Features include:
 
-* ONVIF discovery
+* Bounded ONVIF WS-Discovery on the local network
+* Local USB/webcam discovery (device indexes 0–9)
 * Manual camera addition
-* RTSP configuration
+* RTSP/HTTP stream configuration and connection testing before saving
+* ONVIF media-profile stream URI retrieval
 * Camera name
 * Camera location
 * Main stream
@@ -277,6 +285,24 @@ Features include:
 * Camera permissions
 * Camera schedules
 * NVR integration
+
+Auto Search sends an ONVIF discovery probe and checks common RTSP ports only
+within active private IPv4 subnets on the computer (at most four subnets, up to
+one /24 per subnet). ONVIF discovery requires ONVIF and multicast to be enabled.
+Open Live Cameras to use the always-visible Auto Search Cameras and Scan USB
+Camera actions; selecting a result opens the add-camera form with its details
+pre-filled for connection testing.
+For generic RTSP devices, the stream finder tries common vendor paths and only
+accepts a path after OpenCV reads an actual frame. Camera brands using
+proprietary protocols, nonstandard ports, or uncommon stream paths may still
+need manual configuration; analog cameras must be connected through an encoder
+or NVR. Local camera detection only lists devices that OpenCV can open and read
+a frame from. Camera usernames and passwords are sent only in authenticated
+requests and are stored using the configured credential encryption key.
+RTSP path search checks that the selected host and port respond before trying
+common paths and applies bounded stream-open/read timeouts. Remote cameras on a
+different network require a secure VPN or a vendor-supported remote-stream
+integration; local ONVIF multicast discovery does not cross the internet.
 
 ---
 

@@ -53,7 +53,7 @@ def recording_ai_detections(request, pk):
         name="Super Admin"
     ).exists():
         if (
-            recording.organization_id
+            recording.camera.organization_id
             != user.organization_id
         ):
             return Response(

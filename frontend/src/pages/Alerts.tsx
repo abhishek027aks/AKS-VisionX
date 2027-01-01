@@ -6,6 +6,8 @@
 
 import {
   getApiList,
+  createApiItem,
+  updateApiItem,
 } from '../services/apiService'
 
 function Alerts() {
@@ -20,6 +22,15 @@ function Alerts() {
 
   const [error, setError] =
     useState('')
+
+  const [showForm, setShowForm] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const [form, setForm] = useState({
+    title: '',
+    message: '',
+    severity: 'MEDIUM',
+  })
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -46,6 +57,45 @@ function Alerts() {
     void load()
   }, [load])
 
+  const createAlert = async (event: React.FormEvent) => {
+    event.preventDefault()
+    setSaving(true)
+    setActionError('')
+    try {
+      await createApiItem(token, 'alerts/', {
+        title: form.title.trim(),
+        message: form.message.trim(),
+        severity: form.severity,
+        source: 'SYSTEM',
+      })
+      setForm({ title: '', message: '', severity: 'MEDIUM' })
+      setShowForm(false)
+      await load()
+    } catch (err: any) {
+      setActionError(
+        err?.response?.data?.detail ||
+          Object.values(err?.response?.data || {}).flat().join(' ') ||
+          'Unable to create alert. Check your operator permissions.',
+      )
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const updateAlertStatus = async (id: number, status: string) => {
+    setActionError('')
+    try {
+      await updateApiItem(token, 'alerts/', id, { status })
+      await load()
+    } catch (err: any) {
+      setActionError(
+        err?.response?.data?.detail ||
+          Object.values(err?.response?.data || {}).flat().join(' ') ||
+          'Unable to update alert status.',
+      )
+    }
+  }
+
   const active = items.filter(
     (item) =>
       item.status === 'NEW' ||
@@ -58,18 +108,96 @@ function Alerts() {
         <div>
           <h2>Alerts</h2>
           <p>
-            Security alerts and system
-            notifications.
+            Review and manage saved alerts. Automatic AI alert rules are not
+            configured; manual alerts can be created by an operator.
           </p>
         </div>
 
-        <button
-          className="camera-refresh-button"
-          onClick={() => void load()}
-        >
-          Refresh
-        </button>
+        <div className="camera-header-actions">
+          <button
+            className="camera-add-button"
+            onClick={() => {
+              setShowForm((current) => !current)
+              setActionError('')
+            }}
+          >
+            {showForm ? 'Cancel' : 'Create Alert'}
+          </button>
+          <button
+            className="camera-refresh-button"
+            onClick={() => void load()}
+          >
+            Refresh
+          </button>
+        </div>
       </div>
+
+      {showForm && (
+        <form className="camera-form" onSubmit={createAlert}>
+          <div className="camera-form-header">
+            <div>
+              <h3>Create an alert</h3>
+              <p>Manual alert entry; this is not an automatic AI alert.</p>
+            </div>
+          </div>
+          <div className="camera-form-grid">
+            <label>
+              Title
+              <input
+                required
+                maxLength={255}
+                value={form.title}
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    title: event.target.value,
+                  }))
+                }
+              />
+            </label>
+            <label>
+              Severity
+              <select
+                value={form.severity}
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    severity: event.target.value,
+                  }))
+                }
+              >
+                {['INFO', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map(
+                  (severity) => (
+                    <option key={severity} value={severity}>
+                      {severity}
+                    </option>
+                  ),
+                )}
+              </select>
+            </label>
+            <label>
+              Message
+              <input
+                value={form.message}
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    message: event.target.value,
+                  }))
+                }
+              />
+            </label>
+          </div>
+          {actionError && (
+            <div className="camera-alert error" role="alert">
+              {actionError}
+            </div>
+          )}
+          <button className="camera-add-button" disabled={saving}>
+            {saving ? 'Saving…' : 'Save Alert'}
+          </button>
+        </form>
+      )}
 
       <div className="camera-summary">
         <div>
@@ -84,6 +212,12 @@ function Alerts() {
           </strong>
         </div>
       </div>
+
+      {actionError && !showForm && (
+        <div className="camera-alert error" role="alert">
+          {actionError}
+        </div>
+      )}
 
       {loading ? (
         <div className="camera-empty">
@@ -167,6 +301,41 @@ function Alerts() {
                     {item.message}
                   </div>
                 )}
+                <div className="camera-header-actions">
+                  {item.status === 'NEW' && (
+                    <button
+                      className="camera-status-button"
+                      onClick={() =>
+                        void updateAlertStatus(
+                          item.id,
+                          'ACKNOWLEDGED',
+                        )
+                      }
+                    >
+                      Acknowledge
+                    </button>
+                  )}
+                  {item.status === 'ACKNOWLEDGED' && (
+                    <button
+                      className="camera-status-button"
+                      onClick={() =>
+                        void updateAlertStatus(item.id, 'RESOLVED')
+                      }
+                    >
+                      Resolve
+                    </button>
+                  )}
+                  {['NEW', 'ACKNOWLEDGED'].includes(item.status) && (
+                    <button
+                      className="camera-status-button"
+                      onClick={() =>
+                        void updateAlertStatus(item.id, 'DISMISSED')
+                      }
+                    >
+                      Dismiss
+                    </button>
+                  )}
+                </div>
               </div>
             </article>
           ))}

@@ -1,4 +1,5 @@
 ﻿import { NavLink } from 'react-router-dom'
+import brandMark from '../assets/aks-visionx-icon.png'
 import './Sidebar.css'
 
 type SidebarProps = {
@@ -8,20 +9,23 @@ type SidebarProps = {
 const navigation = [
   { path: '/', label: 'Overview', icon: '⌂' },
   { path: '/cameras', label: 'Live Cameras', icon: '◉' },
+  { path: '/traffic', label: 'Traffic Monitor', icon: '⇄' },
   { path: '/recordings', label: 'Recordings', icon: '▤' },
+  { path: '/guide', label: 'CCTV Guide', icon: '▧' },
   { path: '/tracking', label: 'Tracking', icon: '◎' },
   { path: '/detections', label: 'Detections', icon: '◈' },
   { path: '/events', label: 'Events', icon: '◆' },
   { path: '/alerts', label: 'Alerts', icon: '!' },
   { path: '/persons', label: 'Persons', icon: '●' },
   { path: '/vehicles', label: 'Vehicles', icon: '▣' },
+  { path: '/anpr', label: 'ANPR Plates', icon: '⌗' },
 ]
 
 function Sidebar({ onLogout }: SidebarProps) {
   return (
     <aside className="sidebar">
       <div className="sidebar-brand">
-        <div className="brand-mark">AX</div>
+        <img className="sidebar-brand-mark" src={brandMark} alt="" />
 
         <div>
           <div className="sidebar-brand-title">AKS VisionX</div>
@@ -79,5 +83,3 @@ function Sidebar({ onLogout }: SidebarProps) {
 }
 
 export default Sidebar
-
-

@@ -77,6 +77,33 @@ function Tracking() {
     [visits],
   )
 
+  const recentVisits = useMemo(
+    () => [...visits].sort(
+      (a, b) =>
+        new Date(b.entered_at || 0).getTime() -
+        new Date(a.entered_at || 0).getTime(),
+    ),
+    [visits],
+  )
+
+  const recentLocations = useMemo(
+    () => [...locations].sort(
+      (a, b) =>
+        new Date(b.entered_at || 0).getTime() -
+        new Date(a.entered_at || 0).getTime(),
+    ),
+    [locations],
+  )
+
+  const recentPoints = useMemo(
+    () => [...points].sort(
+      (a, b) =>
+        new Date(b.occurred_at || 0).getTime() -
+        new Date(a.occurred_at || 0).getTime(),
+    ),
+    [points],
+  )
+
   const uniqueSessions = useMemo(
     () =>
       new Set(
@@ -87,7 +114,7 @@ function Tracking() {
         ].map(
           (item) =>
             item.tracking_session,
-        ),
+        ).filter((sessionId) => sessionId != null),
       ).size,
     [points, locations, visits],
   )
@@ -166,12 +193,12 @@ function Tracking() {
                 </span>
               </div>
 
-              {visits.length === 0 ? (
+              {recentVisits.length === 0 ? (
                 <p>
                   No camera visits recorded.
                 </p>
               ) : (
-                visits
+                recentVisits
                   .slice(0, 100)
                   .map((item) => (
                     <div
@@ -218,12 +245,12 @@ function Tracking() {
                 </span>
               </div>
 
-              {locations.length === 0 ? (
+              {recentLocations.length === 0 ? (
                 <p>
                   No tracking locations recorded.
                 </p>
               ) : (
-                locations
+                recentLocations
                   .slice(0, 100)
                   .map((item) => (
                     <div
@@ -249,6 +276,64 @@ function Tracking() {
                       </small>
                     </div>
                   ))
+              )}
+            </div>
+          </section>
+
+          <section className="camera-card-new">
+            <div className="camera-card-body">
+              <div className="camera-name-row">
+                <h3>Recent Tracking Points</h3>
+                <span>{points.length}</span>
+              </div>
+
+              {recentPoints.length === 0 ? (
+                <p>
+                  No tracking points yet. Start a camera with AI enabled and
+                  confirm its AI status on Live Cameras.
+                </p>
+              ) : (
+                <div style={{ overflowX: 'auto' }}>
+                  <table
+                    style={{
+                      width: '100%',
+                      borderCollapse: 'collapse',
+                    }}
+                  >
+                    <thead>
+                      <tr>
+                        <th>Session</th>
+                        <th>Camera</th>
+                        <th>Zone</th>
+                        <th>Confidence</th>
+                        <th>Recorded</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {recentPoints.slice(0, 100).map((point) => (
+                        <tr key={point.id}>
+                          <td>{point.tracking_session ?? '—'}</td>
+                          <td>{point.camera ?? '—'}</td>
+                          <td>{point.zone || '—'}</td>
+                          <td>
+                            {point.confidence == null
+                              ? '—'
+                              : `${(
+                                  Number(point.confidence) * 100
+                                ).toFixed(1)}%`}
+                          </td>
+                          <td>
+                            {point.occurred_at
+                              ? new Date(
+                                  point.occurred_at,
+                                ).toLocaleString()
+                              : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
           </section>

@@ -53,6 +53,7 @@ class CameraMonitorManager:
 
         self._workers = {}
         self._ai_states = {}
+        self._anpr_states = {}
         self._camera_failures = {}
         self._camera_runtime = {}
         self._lock = threading.RLock()
@@ -189,6 +190,21 @@ class CameraMonitorManager:
                     "object_count": 0,
                     "updated_at": None,
                     "overlay_available": False,
+                }
+
+            return dict(state)
+
+    def get_anpr_status(self, camera_id):
+        with self._lock:
+            state = self._anpr_states.get(camera_id)
+
+            if state is None:
+                return {
+                    "camera_id": camera_id,
+                    "status": "NOT_STARTED",
+                    "candidate_count": 0,
+                    "updated_at": None,
+                    "error": None,
                 }
 
             return dict(state)
@@ -340,6 +356,9 @@ class CameraMonitorManager:
         camera,
         stream_url,
     ):
+        if stream_url.lower().startswith("local://"):
+            return stream_url
+
         username = camera.username
         password = camera.get_credential()
 
@@ -416,16 +435,19 @@ class CameraMonitorManager:
         camera,
         service,
         frame_queue,
+        anpr_queue,
         stop_event,
     ):
         close_old_connections()
 
         last_cleanup = 0.0
         last_inference = 0.0
+        last_anpr_submit = 0.0
 
         # AI runs independently from RTSP capture.
         # ~5 FPS keeps live video responsive.
         ai_interval = 0.20
+        anpr_interval = 2.0
 
         try:
             while (
@@ -459,6 +481,22 @@ class CameraMonitorManager:
                         "detections",
                         [],
                     )
+
+                    if (
+                        now_monotonic - last_anpr_submit
+                        >= anpr_interval
+                    ):
+                        vehicle_detections = [
+                            detection
+                            for detection in detection_models
+                            if detection.object_type == "VEHICLE"
+                        ]
+                        if vehicle_detections:
+                            self._offer_latest(
+                                anpr_queue,
+                                (frame, vehicle_detections),
+                            )
+                            last_anpr_submit = now_monotonic
 
                     detections = [
                         {
@@ -510,10 +548,22 @@ class CameraMonitorManager:
                             ),
                             "updated_at": timezone.now(),
                             "overlay_available": True,
+                            "error": None,
                         }
 
                 except CameraInferenceError:
                     # AI failure must never stop camera capture.
+                    with self._lock:
+                        self._ai_states[camera.id] = {
+                            "camera_id": camera.id,
+                            "person_count": 0,
+                            "vehicle_count": 0,
+                            "object_count": 0,
+                            "updated_at": timezone.now(),
+                            "overlay_available": False,
+                            "error": "Camera AI inference failed; check the model and camera runtime.",
+                        }
+
                     camera_ai_frame_hub.publish(
                         camera.id,
                         frame,
@@ -521,6 +571,17 @@ class CameraMonitorManager:
 
                 except Exception:
                     # AI/database failure must never stop camera capture.
+                    with self._lock:
+                        self._ai_states[camera.id] = {
+                            "camera_id": camera.id,
+                            "person_count": 0,
+                            "vehicle_count": 0,
+                            "object_count": 0,
+                            "updated_at": timezone.now(),
+                            "overlay_available": False,
+                            "error": "AI inference or detection storage failed; check the backend runtime.",
+                        }
+
                     camera_ai_frame_hub.publish(
                         camera.id,
                         frame,
@@ -541,6 +602,55 @@ class CameraMonitorManager:
 
                 close_old_connections()
 
+        finally:
+            close_old_connections()
+
+    def _anpr_worker(self, camera, frame_queue, stop_event):
+        from anpr.services import process_anpr_frame
+
+        close_old_connections()
+        retry_after = 0.0
+
+        try:
+            while not stop_event.is_set() or not frame_queue.empty():
+                try:
+                    frame, detections = frame_queue.get(timeout=0.25)
+                except queue.Empty:
+                    continue
+
+                if time.monotonic() < retry_after:
+                    continue
+
+                try:
+                    reads = process_anpr_frame(
+                        camera,
+                        frame,
+                        detections,
+                    )
+                    with self._lock:
+                        self._anpr_states[camera.id] = {
+                            "camera_id": camera.id,
+                            "status": "READY",
+                            "candidate_count": len(reads),
+                            "updated_at": timezone.now(),
+                            "error": None,
+                        }
+                    retry_after = 0.0
+                except Exception:
+                    retry_after = time.monotonic() + 60.0
+                    with self._lock:
+                        self._anpr_states[camera.id] = {
+                            "camera_id": camera.id,
+                            "status": "ERROR",
+                            "candidate_count": 0,
+                            "updated_at": timezone.now(),
+                            "error": (
+                                "ANPR OCR is unavailable. Check network "
+                                "access for first-run model downloads."
+                            ),
+                        }
+                finally:
+                    close_old_connections()
         finally:
             close_old_connections()
 
@@ -634,6 +744,7 @@ class CameraMonitorManager:
                 ai_queue = queue.Queue(
                     maxsize=self.frame_queue_size
                 )
+                anpr_queue = queue.Queue(maxsize=1)
                 recording_queue = queue.Queue(
                     maxsize=max(
                         self.frame_queue_size,
@@ -642,6 +753,7 @@ class CameraMonitorManager:
                 )
 
                 ai_thread = None
+                anpr_thread = None
                 recording_thread = None
 
                 try:
@@ -675,6 +787,7 @@ class CameraMonitorManager:
                             camera,
                             service,
                             ai_queue,
+                            anpr_queue,
                             cycle_stop_event,
                         ),
                         daemon=True,
@@ -684,6 +797,27 @@ class CameraMonitorManager:
                     )
 
                     ai_thread.start()
+
+                    with self._lock:
+                        self._anpr_states[camera_id] = {
+                            "camera_id": camera_id,
+                            "status": "WAITING_FOR_VEHICLE",
+                            "candidate_count": 0,
+                            "updated_at": timezone.now(),
+                            "error": None,
+                        }
+
+                    anpr_thread = threading.Thread(
+                        target=self._anpr_worker,
+                        args=(
+                            camera,
+                            anpr_queue,
+                            cycle_stop_event,
+                        ),
+                        daemon=True,
+                        name=f"camera-anpr-{camera_id}",
+                    )
+                    anpr_thread.start()
 
                     if camera.recording_enabled:
                         recorder = self._build_recorder(
@@ -875,6 +1009,9 @@ class CameraMonitorManager:
                         ai_thread.join(
                             timeout=3
                         )
+
+                    if anpr_thread is not None:
+                        anpr_thread.join(timeout=3)
 
                     if recording_thread is not None:
                         recording_thread.join(

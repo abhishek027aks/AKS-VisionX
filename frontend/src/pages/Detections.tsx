@@ -9,6 +9,9 @@ import {
   getDetections,
   type Detection,
 } from '../services/detectionService'
+import { getCameraStatus, getCameras } from '../services/cameraService'
+import type { Camera, CameraStatus } from '../types/camera'
+import { Link } from 'react-router-dom'
 
 function formatDate(
   value?: string | null,
@@ -41,6 +44,11 @@ function Detections() {
 
   const [error, setError] =
     useState('')
+
+  const [cameras, setCameras] = useState<Camera[]>([])
+  const [cameraStatuses, setCameraStatuses] =
+    useState<Record<number, CameraStatus>>({})
+  const [cameraStatusError, setCameraStatusError] = useState('')
 
   const [search, setSearch] =
     useState('')
@@ -75,6 +83,33 @@ function Detections() {
         )
       } finally {
         setLoading(false)
+      }
+
+      try {
+        const cameraItems = await getCameras(token)
+        const statuses = await Promise.allSettled(
+          cameraItems.map(async (camera) => ({
+            id: camera.id,
+            status: await getCameraStatus(token, camera.id),
+          })),
+        )
+        setCameras(cameraItems)
+        setCameraStatuses(
+          Object.fromEntries(
+            statuses.flatMap((result) =>
+              result.status === 'fulfilled'
+                ? [[result.value.id, result.value.status]]
+                : [],
+            ),
+          ),
+        )
+        setCameraStatusError(
+          statuses.some((result) => result.status === 'rejected')
+            ? 'Some camera AI statuses could not be loaded.'
+            : '',
+        )
+      } catch {
+        setCameraStatusError('Camera AI readiness could not be checked.')
       }
     },
     [token],
@@ -262,6 +297,41 @@ function Detections() {
         </div>
       )}
 
+      <section className="camera-card-new">
+        <div className="camera-card-body">
+          <div className="camera-name-row">
+            <h3>Camera AI readiness</h3>
+            <Link to="/cameras">Open Live Cameras</Link>
+          </div>
+          {cameraStatusError && (
+            <div className="camera-alert error" role="status">
+              {cameraStatusError}
+            </div>
+          )}
+          {cameras.length === 0 ? (
+            <p>No cameras are configured.</p>
+          ) : (
+            <div className="camera-grid-new">
+              {cameras.map((camera) => {
+                const status = cameraStatuses[camera.id]
+                return (
+                  <div className="camera-test-result" key={camera.id}>
+                    <strong>{camera.name}</strong>
+                    <div>
+                      {status?.ai_error
+                        ? status.ai_error
+                        : status?.ai_overlay_available
+                          ? `AI inference is running · ${status.ai_object_count ?? 0} objects in the latest frame`
+                          : 'AI has not completed a successful inference frame yet.'}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      </section>
+
       <div className="camera-summary">
         <div>
           <span>
@@ -314,7 +384,8 @@ function Detections() {
             {objectCount.length ===
             0 ? (
               <p>
-                No detections available.
+                No persisted detections. Check camera AI readiness below and
+                make sure a camera is actively monitoring.
               </p>
             ) : (
               objectCount.map(
@@ -400,11 +471,11 @@ function Detections() {
             <p>
               Loading detections...
             </p>
-          ) : visibleRows.length ===
-            0 ? (
+          ) : visibleRows.length === 0 ? (
             <p>
-              No detections match
-              the selected filters.
+              {detections.length === 0
+                ? 'No detections have been saved yet. Check camera AI readiness above.'
+                : 'No detections match the selected filters.'}
             </p>
           ) : (
             <div

@@ -8,6 +8,17 @@ class CameraStreamError(Exception):
     pass
 
 
+def normalize_camera_source(source):
+    if not isinstance(source, str) or not source.lower().startswith("local://"):
+        return source
+
+    index = source[len("local://"):]
+    if not index.isdigit() or len(index) > 2 or int(index) > 99:
+        raise ValueError("Local camera source must use local:// followed by an index from 0 to 99.")
+
+    return int(index)
+
+
 class CameraStream:
     """
     OpenCV-based camera stream reader.
@@ -29,7 +40,7 @@ class CameraStream:
         open_timeout_ms=10000,
         read_timeout_ms=10000,
     ):
-        self.source = source
+        self.source = normalize_camera_source(source)
         self.reconnect_attempts = reconnect_attempts
         self.reconnect_delay = reconnect_delay
         self.open_timeout_ms = open_timeout_ms

@@ -182,16 +182,24 @@ class CameraSerializer(serializers.ModelSerializer):
         if not value:
             return value
 
+        if value.lower().startswith("local://"):
+            index = value[len("local://"):]
+            if not index.isdigit() or len(index) > 2:
+                raise serializers.ValidationError(
+                    "Local camera source must use local:// followed by an index from 0 to 99."
+                )
+            return value
+
         parsed = urlparse(value)
 
-        if parsed.scheme.lower() not in ["rtsp", "http", "https"]:
+        if parsed.scheme.lower() not in ["rtsp", "rtsps", "http", "https"]:
             raise serializers.ValidationError(
-                "Stream URL must start with rtsp://, http://, or https://."
+                "Stream URL must start with rtsp://, rtsps://, http://, or https://."
             )
 
-        if not parsed.netloc:
+        if not parsed.netloc or parsed.username or parsed.password:
             raise serializers.ValidationError(
-                "Stream URL must include a host."
+                "Stream URL must include a host and must not contain embedded credentials."
             )
 
         return value
@@ -211,6 +219,29 @@ class CameraSerializer(serializers.ModelSerializer):
                 {
                     "organization": (
                         "User is not assigned to an organization."
+                    )
+                }
+            )
+
+        stream_url = attrs.get("main_stream_url")
+        connection_type = attrs.get(
+            "connection_type",
+            self.instance.connection_type if self.instance else None,
+        )
+        if stream_url and stream_url.lower().startswith("local://"):
+            if connection_type != Camera.ConnectionType.LOCAL:
+                raise serializers.ValidationError(
+                    {
+                        "connection_type": (
+                            "Select Local for a local camera source."
+                        )
+                    }
+                )
+        elif connection_type == Camera.ConnectionType.LOCAL and stream_url:
+            raise serializers.ValidationError(
+                {
+                    "main_stream_url": (
+                        "Local cameras must use a discovered local:// index."
                     )
                 }
             )
@@ -235,11 +266,12 @@ class CameraSerializer(serializers.ModelSerializer):
                 stream.save(update_fields=["enabled", "updated_at"])
             return
 
-        protocol = (
-            CameraStream.Protocol.RTSP
-            if stream_url.lower().startswith("rtsp://")
-            else CameraStream.Protocol.HTTP
-        )
+        if stream_url.lower().startswith(("rtsp://", "rtsps://")):
+            protocol = CameraStream.Protocol.RTSP
+        elif stream_url.lower().startswith("local://"):
+            protocol = CameraStream.Protocol.OTHER
+        else:
+            protocol = CameraStream.Protocol.HTTP
 
         if stream is None:
             CameraStream.objects.create(
@@ -905,6 +937,5 @@ class TrackingCameraVisitSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = fields
-
 
 

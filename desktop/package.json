@@ -1,0 +1,21 @@
+{
+  "name": "aks-visionx-desktop",
+  "productName": "AKS VisionX",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Windows desktop application shell for AKS VisionX",
+  "main": "main.cjs",
+  "scripts": {
+    "build:icon": "node scripts/build-icon.cjs",
+    "package:win": "npm run build:icon && electron-packager . \"AKS VisionX\" --platform=win32 --arch=x64 --out=build --overwrite --prune=true --icon=assets/aks-visionx.ico --ignore=\"^/(node_modules|build|scripts)\""
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.0",
+    "electron": "^45.2.1",
+    "sharp": "^0.35.5"
+  },
+  "overrides": {
+    "glob": "^14.0.3",
+    "minimatch": "^11.0.3"
+  }
+}

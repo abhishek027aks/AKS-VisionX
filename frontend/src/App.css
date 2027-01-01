@@ -54,25 +54,12 @@ button:disabled {
   box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45);
 }
 
-.brand-mark {
-  width: 58px;
-  height: 58px;
-  display: grid;
-  place-items: center;
-  border-radius: 16px;
-  background: linear-gradient(135deg, #1677ff, #00c2ff);
-  color: white;
-  font-size: 20px;
-  font-weight: 800;
-  letter-spacing: -1px;
-  box-shadow: 0 10px 30px rgba(0, 150, 255, 0.25);
-}
-
-.brand-mark.small {
-  width: 42px;
-  height: 42px;
+.login-brand-logo {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0 auto 22px;
   border-radius: 12px;
-  font-size: 15px;
 }
 
 .login-card h1 {
@@ -86,6 +73,32 @@ button:disabled {
   margin: 0 0 30px;
   color: #8391a5;
   line-height: 1.55;
+}
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 24px;
+  padding: 5px;
+  border: 1px solid #1d2a3b;
+  border-radius: 12px;
+  background: #080e18;
+}
+
+.auth-tab {
+  padding: 10px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #8998ad;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.auth-tab.active {
+  background: #14243a;
+  color: #f3f8ff;
 }
 
 .login-card label {
@@ -120,6 +133,63 @@ button:disabled {
   background: linear-gradient(135deg, #1478ff, #00a9ff);
   color: white;
   font-weight: 750;
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 20px 0;
+  color: #657286;
+  font-size: 12px;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  background: #1b2737;
+}
+
+.google-signin {
+  display: flex;
+  min-height: 44px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.google-button-container {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.auth-note {
+  display: block;
+  margin: 10px 0 0;
+  color: #8391a5;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.google-unavailable {
+  padding: 12px;
+  border: 1px solid #263448;
+  border-radius: 10px;
+  text-align: center;
+}
+
+.google-unavailable-button {
+  width: 100%;
+  padding: 11px 14px;
+  border: 1px solid #33445b;
+  border-radius: 8px;
+  background: #111a27;
+  color: #b6c1d0;
+  font-weight: 650;
 }
 
 .login-footer {

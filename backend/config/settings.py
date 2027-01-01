@@ -26,11 +26,25 @@ load_dotenv(BASE_DIR / '.env')
 
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = os.getenv('DJANGO_SECRET_KEY')
+GOOGLE_CLIENT_ID = os.getenv('GOOGLE_CLIENT_ID', '').strip()
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv('DJANGO_DEBUG', 'False').lower() == 'true'
 
 ALLOWED_HOSTS = [host.strip() for host in os.getenv('DJANGO_ALLOWED_HOSTS', '').split(',') if host.strip()]
+if os.getenv('VISIONX_TAILSCALE_SERVE', '').lower() == 'true':
+    ALLOWED_HOSTS.append('.ts.net')
+
+VISIONX_CORS_ALLOWED_ORIGINS = {
+    'https://abhishek027aks.github.io',
+    'https://localhost',
+    'http://localhost',
+}
+VISIONX_CORS_ALLOWED_ORIGINS.update(
+    origin.strip().rstrip('/')
+    for origin in os.getenv('VISIONX_CORS_ALLOWED_ORIGINS', '').split(',')
+    if origin.strip()
+)
 
 
 # Application definition
@@ -42,6 +56,7 @@ INSTALLED_APPS = [
     'recordings',
     'storage',
     'events',
+    'anpr',
     'alerts',
     'audit',
     'licensing',
@@ -57,6 +72,8 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'config.cors.ApiCorsMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -70,7 +87,7 @@ ROOT_URLCONF = 'config.urls'
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
-        'DIRS': [],
+        'DIRS': [BASE_DIR / 'templates'],
         'APP_DIRS': True,
         'OPTIONS': {
             'context_processors': [
@@ -91,7 +108,12 @@ WSGI_APPLICATION = 'config.wsgi.application'
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+        'NAME': Path(
+            os.getenv(
+                'VISIONX_DATABASE_PATH',
+                str(BASE_DIR / 'db.sqlite3'),
+            )
+        ),
         'OPTIONS': {
             'timeout': 30,
         },
@@ -133,11 +155,17 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
-STATIC_URL = 'static/'
+STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+STATICFILES_DIRS = [BASE_DIR / 'static']
 
 MEDIA_URL = '/media/'
-MEDIA_ROOT = BASE_DIR.parent / 'media'
+MEDIA_ROOT = Path(
+    os.getenv(
+        'VISIONX_MEDIA_ROOT',
+        str(BASE_DIR.parent / 'media'),
+    )
+)
 
 
 # Email
@@ -169,6 +197,10 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": (
         "rest_framework.permissions.IsAuthenticated",
     ),
+    "DEFAULT_THROTTLE_RATES": {
+        "registration": "5/hour",
+        "google_auth": "10/hour",
+    },
 }
 
 SIMPLE_JWT = {

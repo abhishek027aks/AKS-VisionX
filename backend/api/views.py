@@ -1,4 +1,5 @@
 from django.utils import timezone
+from urllib.parse import urlsplit
 from rest_framework import status, viewsets
 from rest_framework.decorators import (
     action,
@@ -55,6 +56,15 @@ from ai_engine.camera_inference_service import (
 )
 
 from cameras.models import Camera, CameraStream
+from cameras.connection_discovery import (
+    CameraDiscoveryError,
+    discover_network_cameras,
+    discover_local_cameras,
+    discover_onvif_cameras,
+    discover_onvif_stream,
+    find_working_rtsp_stream,
+)
+from streaming.camera_stream_service import normalize_camera_source
 
 from cameras.ptz_service import (
     PTZError,
@@ -167,6 +177,12 @@ class CameraViewSet(viewsets.ModelViewSet):
             "create",
             "partial_update",
             "update",
+            "discover_local",
+            "discover_onvif",
+            "discover_network",
+            "resolve_onvif_stream",
+            "find_rtsp_stream",
+            "test_stream",
             "process_frame",
             "test_connection",
             "start_monitoring",
@@ -191,6 +207,228 @@ class CameraViewSet(viewsets.ModelViewSet):
             permission()
             for permission in permission_classes
         ]
+
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="discover-onvif",
+    )
+    def discover_onvif(self, request):
+        try:
+            devices = discover_onvif_cameras()
+        except CameraDiscoveryError as exc:
+            return Response(
+                {"detail": str(exc)},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        return Response(
+            {
+                "devices": devices,
+                "detail": (
+                    "No ONVIF cameras responded to discovery."
+                    if not devices
+                    else f"Found {len(devices)} ONVIF camera(s)."
+                ),
+            }
+        )
+
+    @action(detail=False, methods=["get"], url_path="discover-network")
+    def discover_network(self, request):
+        onvif_error = None
+        try:
+            onvif_devices = discover_onvif_cameras()
+        except CameraDiscoveryError as exc:
+            onvif_devices = []
+            onvif_error = str(exc)
+
+        network_result = discover_network_cameras()
+        devices = {
+            device["id"]: device
+            for device in [*onvif_devices, *network_result["devices"]]
+        }
+        detail = (
+            f"Found {len(devices)} network camera candidate(s). "
+            f"{network_result['detail']}"
+        )
+        if onvif_error and not network_result["networks_scanned"]:
+            detail = onvif_error
+
+        return Response(
+            {
+                "devices": list(devices.values()),
+                "detail": detail,
+                "networks_scanned": network_result["networks_scanned"],
+            }
+        )
+
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="discover-local",
+    )
+    def discover_local(self, request):
+        devices = discover_local_cameras()
+        return Response(
+            {
+                "devices": devices,
+                "detail": (
+                    "No local cameras returned a video frame."
+                    if not devices
+                    else f"Found {len(devices)} local camera(s)."
+                ),
+            }
+        )
+
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="resolve-onvif-stream",
+    )
+    def resolve_onvif_stream(self, request):
+        try:
+            stream_url = discover_onvif_stream(
+                request.data.get("host"),
+                request.data.get("port", 80),
+                request.data.get("username", ""),
+                request.data.get("password", ""),
+            )
+        except CameraDiscoveryError as exc:
+            return Response(
+                {"detail": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response({"stream_url": stream_url})
+
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="find-rtsp-stream",
+    )
+    def find_rtsp_stream(self, request):
+        try:
+            result = find_working_rtsp_stream(
+                request.data.get("host"),
+                request.data.get("port", 554),
+                request.data.get("username", ""),
+                request.data.get("password", ""),
+            )
+        except CameraDiscoveryError as exc:
+            return Response(
+                {"detail": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(result)
+
+    @staticmethod
+    def _probe_camera_stream(stream_url, username="", password=""):
+        import cv2
+        from types import SimpleNamespace
+
+        credential_source = SimpleNamespace(
+            username=username,
+            get_credential=lambda: password,
+        )
+        authenticated_url = CameraMonitorManager._build_authenticated_stream_url(
+            credential_source,
+            stream_url,
+        )
+        source = normalize_camera_source(authenticated_url)
+        if isinstance(source, int):
+            backend = cv2.CAP_DSHOW if hasattr(cv2, "CAP_DSHOW") else cv2.CAP_ANY
+            capture = cv2.VideoCapture(source, backend)
+        else:
+            capture = cv2.VideoCapture(source)
+
+        try:
+            if not isinstance(source, int):
+                capture.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000)
+                capture.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000)
+            opened = capture.isOpened()
+            ok, frame = capture.read() if opened else (False, None)
+            fps = capture.get(cv2.CAP_PROP_FPS) if opened else 0
+            width = capture.get(cv2.CAP_PROP_FRAME_WIDTH) if opened else 0
+            height = capture.get(cv2.CAP_PROP_FRAME_HEIGHT) if opened else 0
+        except cv2.error:
+            return {
+                "status": "failed",
+                "detail": "Camera connection test failed. Check the URL, network, and credentials.",
+            }
+        finally:
+            capture.release()
+
+        if not opened:
+            return {
+                "status": "failed",
+                "detail": "Camera stream could not be opened. Check the URL, network, and credentials.",
+            }
+        if not ok or frame is None:
+            return {
+                "status": "timeout",
+                "detail": "Connected to the stream but no frame was received.",
+            }
+
+        return {
+            "status": "connected",
+            "detail": "Camera stream connected successfully.",
+            "fps": round(float(fps or 0), 2),
+            "width": int(width or 0),
+            "height": int(height or 0),
+        }
+
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="test-stream",
+    )
+    def test_stream(self, request):
+        stream_url = str(request.data.get("stream_url") or "").strip()
+        if not stream_url:
+            return Response(
+                {"detail": "A stream URL or discovered local camera is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        parsed_stream_url = urlsplit(stream_url)
+        if parsed_stream_url.username or parsed_stream_url.password:
+            return Response(
+                {
+                    "detail": (
+                        "Keep camera credentials in the username and password fields, "
+                        "not in the stream URL."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not stream_url.lower().startswith(
+            ("rtsp://", "rtsps://", "http://", "https://", "local://")
+        ):
+            return Response(
+                {"detail": "Enter a supported camera stream URL."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if stream_url.lower().startswith("local://") and request.data.get("connection_type") != Camera.ConnectionType.LOCAL:
+            return Response(
+                {"detail": "Select Local for a local camera source."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            result = self._probe_camera_stream(
+                stream_url,
+                str(request.data.get("username") or ""),
+                str(request.data.get("password") or ""),
+            )
+        except ValueError as exc:
+            return Response(
+                {"detail": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(result)
 
     def destroy(self, request, *args, **kwargs):
         camera = self.get_object()
@@ -255,64 +493,44 @@ class CameraViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        if (
+            stream_url.lower().startswith("local://")
+            and camera.connection_type != Camera.ConnectionType.LOCAL
+        ):
+            return Response(
+                {
+                    "status": "invalid_url",
+                    "detail": "Select Local to test a local camera source.",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         if not stream_url.lower().startswith(
-            ("rtsp://", "http://", "https://")
+            ("rtsp://", "rtsps://", "http://", "https://", "local://")
         ):
             return Response(
                 {
                     "status": "invalid_url",
                     "detail": (
-                        "Stream URL must start with rtsp://, "
-                        "http://, or https://."
+                        "Stream URL must use rtsp://, rtsps://, "
+                        "http://, https://, or a discovered local:// index."
                     ),
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
         try:
-            import cv2
-
-            stream_url = CameraMonitorManager._build_authenticated_stream_url(
-                camera,
+            result = self._probe_camera_stream(
                 stream_url,
+                camera.username,
+                camera.get_credential(),
             )
+            if result["status"] != "connected":
+                return Response(result, status=status.HTTP_200_OK)
 
-            capture = cv2.VideoCapture(stream_url)
-            capture.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000)
-            capture.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000)
-
-            try:
-                opened = capture.isOpened()
-                ok, frame = capture.read() if opened else (False, None)
-                fps = capture.get(cv2.CAP_PROP_FPS) if opened else 0
-                width = capture.get(cv2.CAP_PROP_FRAME_WIDTH) if opened else 0
-                height = capture.get(cv2.CAP_PROP_FRAME_HEIGHT) if opened else 0
-            finally:
-                capture.release()
-
-            if not opened:
-                return Response(
-                    {
-                        "status": "failed",
-                        "detail": (
-                            "Camera stream could not be opened. "
-                            "Check URL, network, and credentials."
-                        ),
-                    },
-                    status=status.HTTP_200_OK,
-                )
-
-            if not ok or frame is None:
-                return Response(
-                    {
-                        "status": "timeout",
-                        "detail": (
-                            "Connected to stream but no frame was "
-                            "received before timeout."
-                        ),
-                    },
-                    status=status.HTTP_200_OK,
-                )
+            fps = result["fps"]
+            width = result["width"]
+            height = result["height"]
 
             if main_stream is not None:
                 update_fields = ["updated_at"]
@@ -335,9 +553,9 @@ class CameraViewSet(viewsets.ModelViewSet):
                 {
                     "status": "connected",
                     "detail": "Camera stream connected successfully.",
-                    "fps": round(float(fps or 0), 2),
-                    "width": int(width or 0),
-                    "height": int(height or 0),
+                    "fps": fps,
+                    "width": width,
+                    "height": height,
                 },
                 status=status.HTTP_200_OK,
             )
@@ -878,6 +1096,10 @@ class CameraViewSet(viewsets.ModelViewSet):
             camera.id
         )
 
+        anpr_status = camera_monitor_manager.get_anpr_status(
+            camera.id
+        )
+
         camera.refresh_from_db()
 
         active_recording = (
@@ -950,6 +1172,13 @@ class CameraViewSet(viewsets.ModelViewSet):
                 "ai_overlay_available": ai_status[
                     "overlay_available"
                 ],
+                "ai_error": ai_status.get("error"),
+                "anpr_status": anpr_status["status"],
+                "anpr_candidate_count": anpr_status[
+                    "candidate_count"
+                ],
+                "anpr_updated_at": anpr_status["updated_at"],
+                "anpr_error": anpr_status.get("error"),
             }
         )
 
@@ -1398,6 +1627,7 @@ def dashboard_summary(request):
     recording_qs = organization_queryset(
         Recording.objects.all(),
         request.user,
+        field="camera__organization",
     )
 
     cameras = []

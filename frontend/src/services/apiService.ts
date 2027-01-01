@@ -39,3 +39,43 @@ export async function getApiItem(
 
   return response.data
 }
+
+export async function createApiItem<T>(
+  token: string,
+  endpoint: string,
+  payload: T,
+) {
+  const response = await axios.post(
+    `${API}/${endpoint}`,
+    payload,
+    auth(token),
+  )
+
+  return response.data
+}
+
+export async function updateApiItem<T>(
+  token: string,
+  endpoint: string,
+  id: number,
+  payload: T,
+) {
+  const response = await axios.patch(
+    `${API}/${endpoint}${id}/`,
+    payload,
+    auth(token),
+  )
+
+  return response.data
+}
+
+export async function deleteApiItem(
+  token: string,
+  endpoint: string,
+  id: number,
+) {
+  await axios.delete(
+    `${API}/${endpoint}${id}/`,
+    auth(token),
+  )
+}

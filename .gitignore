@@ -41,6 +41,8 @@ data/recordings/
 *.jpg
 *.jpeg
 *.png
+!frontend/src/assets/aks-visionx-logo.png
+!frontend/android/app/src/main/res/**/*.png
 
 # Backups
 *.bak
@@ -60,6 +62,16 @@ phase*_backup*/
 # Node
 frontend/node_modules/
 frontend/dist/
+frontend/android/.gradle/
+frontend/android/local.properties
+frontend/android/**/build/
+frontend/android/app/src/main/assets/public/
+frontend/android/app/src/main/assets/capacitor.config.json
+frontend/android/app/src/main/assets/capacitor.plugins.json
+desktop/node_modules/
+desktop/build/
+desktop/assets/*.ico
+installer/windows/build/
 
 # IDE
 .vscode/

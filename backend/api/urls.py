@@ -6,6 +6,7 @@ from rest_framework_simplejwt.views import (
 )
 
 from alerts.views import AlertViewSet
+from anpr.views import PlateReadViewSet
 from api.recording_views import RecordingViewSet, StorageLocationViewSet, recording_ai_detections
 from streaming.views import (
     CameraLiveTokenView,
@@ -35,6 +36,7 @@ from .views import (
     tracking_session_summary,
     viewer_test,
 )
+from .auth_views import google_auth, google_config, register
 
 
 router = DefaultRouter()
@@ -82,6 +84,12 @@ router.register(
     "alerts",
     AlertViewSet,
     basename="alert",
+)
+
+router.register(
+    "anpr/reads",
+    PlateReadViewSet,
+    basename="plate-read",
 )
 
 router.register(
@@ -139,6 +147,9 @@ urlpatterns = [
         LoginTokenObtainPairView.as_view(),
         name="token-obtain-pair",
     ),
+    path("auth/register/", register, name="auth-register"),
+    path("auth/google/config/", google_config, name="google-auth-config"),
+    path("auth/google/", google_auth, name="google-auth"),
 
     path(
         "auth/token/refresh/",

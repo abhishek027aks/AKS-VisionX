@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">AKS VisionX</string>
+    <string name="title_activity_main">AKS VisionX</string>
+    <string name="package_name">com.aksvisionx.app</string>
+    <string name="custom_url_scheme">com.aksvisionx.app</string>
+</resources>

@@ -8,24 +8,33 @@
 import {
   createCamera,
   deleteCamera,
+  discoverNetworkCameras,
+  discoverLocalCameras,
+  discoverOnvifCameras,
+  findRtspStream,
   getCameraLiveToken,
   getCameraStatus,
   getCameras,
   startCamera,
   stopCamera,
   testCameraConnection,
+  testCameraStream,
   updateCamera,
+  resolveOnvifStream,
+  type CameraDiscoveryResult,
   moveCameraPTZ,
+  detectCameraPTZ,
+  getCameraPTZStatus,
+  getCameraPTZPresets,
   stopCameraPTZ,
   homeCameraPTZ,
   gotoCameraPTZPreset,
   type CameraPayload,
   type PTZPreset,
 } from '../services/cameraService'
+import { getApiOrigin } from '../services/apiOrigin'
 import type { Camera } from '../types/camera'
 import './Cameras.css'
-
-type Rotation = 0 | 90 | 180 | 270
 
 type DigitalView = {
   zoom: number
@@ -37,6 +46,7 @@ type PTZState = {
   supported: boolean
   onvif_supported: boolean
   ptz_supported: boolean
+  detail?: string
   pan?: number | null
   tilt?: number | null
   zoom?: number | null
@@ -50,6 +60,10 @@ const DEFAULT_DIGITAL_VIEW: DigitalView = {
 
 type CameraFormState = CameraPayload & {
   password: string
+  host: string
+  port: number | null
+  manufacturer: string
+  model: string
 }
 
 const emptyCameraForm: CameraFormState = {
@@ -58,6 +72,11 @@ const emptyCameraForm: CameraFormState = {
   username: '',
   password: '',
   connection_type: 'RTSP',
+  host: '',
+  port: 554,
+  manufacturer: '',
+  model: '',
+  onvif_supported: false,
   description: '',
   location: '',
   enabled: true,
@@ -87,9 +106,6 @@ function Cameras() {
   const [streamVersion, setStreamVersion] = useState<
     Record<number, number>
   >({})
-  const [rotation, setRotation] = useState<
-    Record<number, Rotation>
-  >({})
   const [fullscreenId, setFullscreenId] = useState<
     number | null
   >(null)
@@ -101,6 +117,16 @@ function Cameras() {
     emptyCameraForm,
   )
   const [savingCamera, setSavingCamera] = useState(false)
+  const [discoveryDevices, setDiscoveryDevices] = useState<
+    CameraDiscoveryResult[]
+  >([])
+  const [discoveryBusy, setDiscoveryBusy] = useState<
+    'network' | 'onvif' | 'local' | null
+  >(null)
+  const [discoveryMessage, setDiscoveryMessage] = useState('')
+  const [testingFormConnection, setTestingFormConnection] =
+    useState(false)
+  const [formTestResult, setFormTestResult] = useState('')
   const [testingId, setTestingId] = useState<number | null>(null)
   const [testResults, setTestResults] = useState<
     Record<number, string>
@@ -110,17 +136,22 @@ function Cameras() {
     Record<number, DigitalView>
   >({})
 
-  const [ptzStatus] = useState<
+  const [ptzStatus, setPtzStatus] = useState<
     Record<number, PTZState>
   >({})
 
-  const [ptzPresets] = useState<
+  const [ptzPresets, setPtzPresets] = useState<
     Record<number, PTZPreset[]>
   >({})
 
   const [ptzBusy, setPtzBusy] = useState<
     Record<number, boolean>
   >({})
+  const [ptzChecking, setPtzChecking] = useState<
+    Record<number, boolean>
+  >({})
+  const ptzCheckedRef = useRef(new Set<number>())
+  const ptzInFlightRef = useRef(new Set<number>())
 
   const previewRefs = useRef<
     Record<number, HTMLDivElement | null>
@@ -191,19 +222,6 @@ function Cameras() {
       cameraId,
       DEFAULT_DIGITAL_VIEW,
     )
-  }
-
-  const moveDigital = (
-    cameraId: number,
-    x: number,
-    y: number,
-  ) => {
-    const view = getDigitalView(cameraId)
-
-    setCameraDigitalView(cameraId, {
-      panX: clamp(view.panX + x, -35, 35),
-      panY: clamp(view.panY + y, -35, 35),
-    })
   }
 
   const ptzMove = async (
@@ -288,6 +306,126 @@ function Cameras() {
       )
     }
   }
+
+  const checkCameraPTZ = useCallback(
+    async (cameraId: number, retry = false) => {
+      if (
+        ptzInFlightRef.current.has(cameraId) ||
+        (!retry && ptzCheckedRef.current.has(cameraId))
+      ) {
+        return
+      }
+
+      const camera = cameras.find((item) => item.id === cameraId)
+      if (!camera) return
+
+      ptzCheckedRef.current.add(cameraId)
+      ptzInFlightRef.current.add(cameraId)
+      setPtzChecking((current) => ({
+        ...current,
+        [cameraId]: true,
+      }))
+
+      try {
+        const detection = camera.ptz_supported
+          ? {
+              onvif_supported: camera.onvif_supported === true,
+              ptz_supported: true,
+            }
+          : await detectCameraPTZ(token, cameraId)
+
+        if (!detection.ptz_supported) {
+          setPtzStatus((current) => ({
+            ...current,
+            [cameraId]: {
+              supported: false,
+              onvif_supported: detection.onvif_supported,
+              ptz_supported: false,
+              detail:
+                'Physical PTZ was not detected. Check ONVIF settings, camera credentials, and network access.',
+            },
+          }))
+          setPtzPresets((current) => ({
+            ...current,
+            [cameraId]: [],
+          }))
+          setCameras((current) =>
+            current.map((item) =>
+              item.id === cameraId
+                ? {
+                    ...item,
+                    onvif_supported: detection.onvif_supported,
+                    ptz_supported: false,
+                  }
+                : item,
+            ),
+          )
+          return
+        }
+
+        const [statusResult, presetsResult] = await Promise.allSettled([
+          getCameraPTZStatus(token, cameraId),
+          getCameraPTZPresets(token, cameraId),
+        ])
+        const currentStatus =
+          statusResult.status === 'fulfilled'
+            ? statusResult.value
+            : null
+        const currentPresets =
+          presetsResult.status === 'fulfilled'
+            ? presetsResult.value
+            : null
+
+        setPtzStatus((current) => ({
+          ...current,
+          [cameraId]: {
+            ...(currentStatus || {}),
+            onvif_supported: true,
+            ptz_supported: true,
+            supported: true,
+            detail:
+              statusResult.status === 'rejected'
+                ? 'PTZ was detected, but its position could not be read.'
+                : undefined,
+          },
+        }))
+        setPtzPresets((current) => ({
+          ...current,
+          [cameraId]: currentPresets?.presets || [],
+        }))
+        setCameras((current) =>
+          current.map((item) =>
+            item.id === cameraId
+              ? {
+                  ...item,
+                  onvif_supported: true,
+                  ptz_supported: true,
+                }
+              : item,
+          ),
+        )
+      } catch (err: any) {
+        setPtzStatus((current) => ({
+          ...current,
+          [cameraId]: {
+            supported: false,
+            onvif_supported: camera.onvif_supported === true,
+            ptz_supported: false,
+            detail:
+              err?.response?.data?.detail ||
+              'Could not check physical PTZ. Verify the camera is reachable and try again.',
+          },
+        }))
+      } finally {
+        ptzInFlightRef.current.delete(cameraId)
+        setPtzChecking((current) => ({
+          ...current,
+          [cameraId]: false,
+        }))
+      }
+    },
+    [cameras, token],
+  )
 
   const loadCameras = useCallback(async () => {
     if (!token) return
@@ -413,6 +551,19 @@ function Cameras() {
   }, [cameras, refreshStatus])
 
   useEffect(() => {
+    cameras.forEach((camera) => {
+      const supportsOnvif =
+        camera.connection_type === 'ONVIF' ||
+        camera.onvif_supported === true ||
+        camera.ptz_supported === true
+
+      if (camera.host && supportsOnvif) {
+        void checkCameraPTZ(camera.id)
+      }
+    })
+  }, [cameras, checkCameraPTZ])
+
+  useEffect(() => {
     if (!token) return
 
     cameras.forEach((camera) => {
@@ -472,6 +623,22 @@ function Cameras() {
         'fullscreenchange',
         onFullscreenChange,
       )
+    }
+  }, [])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === 'Escape' &&
+        document.fullscreenElement === null
+      ) {
+        setFullscreenId(null)
+      }
+    }
+
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
     }
   }, [])
 
@@ -707,37 +874,24 @@ function Cameras() {
 
     if (!element) return
 
-    try {
+    if (fullscreenId === cameraId) {
       if (document.fullscreenElement === element) {
         await document.exitFullscreen()
       } else {
+        setFullscreenId(null)
+      }
+      return
+    }
+
+    setFullscreenId(cameraId)
+
+    try {
+      if (document.fullscreenEnabled && element.requestFullscreen) {
         await element.requestFullscreen()
       }
-    } catch (err) {
-      console.error('FULLSCREEN ERROR:', err)
-      setError(
-        'Fullscreen is not available in this browser.',
-      )
+    } catch {
+      // The fixed-position viewer remains available when native fullscreen is blocked.
     }
-  }
-
-  const handleRotate = (
-    cameraId: number,
-    direction: 1 | -1,
-  ) => {
-    setRotation((current) => {
-      const currentRotation =
-        current[cameraId] || 0
-
-      const next =
-        (currentRotation + direction * 90 + 360) %
-        360
-
-      return {
-        ...current,
-        [cameraId]: next as Rotation,
-      }
-    })
   }
 
   const handleReconnect = async (
@@ -765,6 +919,9 @@ function Cameras() {
     setEditingCamera(null)
     setForm(emptyCameraForm)
     setShowCameraForm(true)
+    setDiscoveryDevices([])
+    setDiscoveryMessage('')
+    setFormTestResult('')
     setMessage('')
     setError('')
   }
@@ -777,6 +934,11 @@ function Cameras() {
       username: camera.username || '',
       password: '',
       connection_type: camera.connection_type || 'RTSP',
+      host: camera.host || '',
+      port: camera.port ?? 80,
+      manufacturer: camera.manufacturer || '',
+      model: camera.model || '',
+      onvif_supported: camera.onvif_supported === true,
       description: camera.description || '',
       location: camera.location || '',
       enabled: camera.enabled !== false,
@@ -789,21 +951,192 @@ function Cameras() {
     setError('')
   }
 
+  const runCameraDiscovery = async (
+    type: 'network' | 'onvif' | 'local',
+  ) => {
+    setDiscoveryBusy(type)
+    setDiscoveryMessage(
+      type === 'network'
+        ? 'Searching this local network for ONVIF and RTSP cameras...'
+        : type === 'onvif'
+        ? 'Searching the local network for ONVIF cameras...'
+        : 'Checking local camera devices...',
+    )
+    setError('')
+
+    try {
+      const result =
+        type === 'network'
+          ? await discoverNetworkCameras(token)
+          : type === 'onvif'
+            ? await discoverOnvifCameras(token)
+            : await discoverLocalCameras(token)
+      setDiscoveryDevices((current) => [
+        ...current.filter(
+          (device) => {
+            const replacing =
+              type === 'local'
+                ? device.connection_type === 'LOCAL'
+                : type === 'onvif'
+                  ? device.connection_type === 'ONVIF'
+                  : ['ONVIF', 'RTSP'].includes(device.connection_type)
+            return !replacing
+          },
+        ),
+        ...result.devices,
+      ])
+      setDiscoveryMessage(
+        type === 'network'
+          ? `${result.detail} Networks: ${result.networks_scanned?.join(', ') || 'none found'}.`
+          : result.detail,
+      )
+    } catch (err: any) {
+      setDiscoveryMessage(
+        err?.response?.data?.detail ||
+          'Camera discovery failed. Check the network and try again.',
+      )
+    } finally {
+      setDiscoveryBusy(null)
+    }
+  }
+
+  const selectDiscoveredCamera = (
+    device: CameraDiscoveryResult,
+  ) => {
+    setEditingCamera(null)
+    setForm((current) => ({
+      ...current,
+      name: device.name,
+      connection_type: device.connection_type,
+      host: device.host,
+      port: device.port,
+      manufacturer: device.manufacturer,
+      model: device.model,
+      onvif_supported: device.connection_type === 'ONVIF',
+      main_stream_url: device.stream_url || '',
+    }))
+    setShowCameraForm(true)
+    setFormTestResult('')
+    setDiscoveryMessage(
+      device.connection_type === 'LOCAL'
+        ? `${device.name} selected. Test the device, then save.`
+        : `${device.name} selected. Enter credentials if required, find/test the video, then save.`,
+    )
+  }
+
+  const handleResolveOnvifStream = async () => {
+    if (!form.host || !form.username || !form.password) {
+      setFormTestResult(
+        'Enter the camera IP, username, and password first.',
+      )
+      return
+    }
+
+    setFormTestResult('Requesting a stream URI from the camera...')
+    setError('')
+    try {
+      const result = await resolveOnvifStream(token, {
+        host: form.host,
+        port: form.port || 80,
+        username: form.username,
+        password: form.password,
+      })
+      setForm((current) => ({
+        ...current,
+        main_stream_url: result.stream_url,
+      }))
+      setFormTestResult(
+        'Stream URI received. Test the connection before saving.',
+      )
+    } catch (err: any) {
+      setFormTestResult(
+        err?.response?.data?.detail ||
+          'Unable to retrieve a stream URI. Check ONVIF settings and credentials.',
+      )
+    }
+  }
+
+  const handleFindRtspStream = async () => {
+    if (!form.host) {
+      setFormTestResult('Select a discovered RTSP camera first.')
+      return
+    }
+
+    setTestingFormConnection(true)
+    setFormTestResult('Trying common camera stream paths...')
+    setError('')
+    try {
+      const result = await findRtspStream(token, {
+        host: form.host,
+        port: form.connection_type === 'ONVIF' ? 554 : form.port || 554,
+        username: form.username,
+        password: form.password,
+      })
+      setForm((current) => ({
+        ...current,
+        main_stream_url: result.stream_url,
+      }))
+      setFormTestResult(
+        `Working video found: ${result.width}x${result.height}. Test it, then save.`,
+      )
+    } catch (err: any) {
+      setFormTestResult(
+        err?.response?.data?.detail ||
+          'No common stream path worked. Enter the RTSP path from the camera label or vendor settings.',
+      )
+    } finally {
+      setTestingFormConnection(false)
+    }
+  }
+
+  const handleTestFormConnection = async () => {
+    setTestingFormConnection(true)
+    setFormTestResult('Testing camera stream and reading a frame...')
+    setError('')
+
+    try {
+      const result = await testCameraStream(token, {
+        stream_url: form.main_stream_url.trim(),
+        connection_type: form.connection_type,
+        username: form.username.trim(),
+        password: form.password,
+      })
+      setFormTestResult(
+        result.status === 'connected'
+          ? `Connected: ${result.width}x${result.height} at ${result.fps} FPS.`
+          : `${result.status}: ${result.detail}`,
+      )
+    } catch (err: any) {
+      setFormTestResult(
+        err?.response?.data?.detail ||
+          'Camera connection test failed.',
+      )
+    } finally {
+      setTestingFormConnection(false)
+    }
+  }
+
   const validateForm = () => {
     if (!form.name.trim()) {
       return 'Camera name is required.'
     }
 
     if (!form.main_stream_url.trim()) {
-      return 'RTSP/stream URL is required.'
+      return form.connection_type === 'LOCAL'
+        ? 'Select a local camera by scanning local devices.'
+        : 'RTSP/stream URL is required.'
     }
 
-    if (
-      !/^((rtsp|http|https):\/\/).+/i.test(
+    if (form.connection_type === 'LOCAL') {
+      if (!/^local:\/\/\d{1,2}$/i.test(form.main_stream_url.trim())) {
+        return 'Select a valid local camera from the discovery results.'
+      }
+    } else if (
+      !/^((rtsp|rtsps|http|https):\/\/).+/i.test(
         form.main_stream_url.trim(),
       )
     ) {
-      return 'Stream URL must start with rtsp://, http://, or https://.'
+      return 'Stream URL must start with rtsp://, rtsps://, http://, or https://.'
     }
 
     return ''
@@ -816,6 +1149,11 @@ function Cameras() {
       main_stream_url: streamUrl,
       username: form.username.trim(),
       connection_type: form.connection_type,
+      host: form.host.trim(),
+      port: form.port,
+      manufacturer: form.manufacturer.trim(),
+      model: form.model.trim(),
+      onvif_supported: form.onvif_supported,
       description: form.description.trim(),
       location: form.location.trim(),
       enabled: form.enabled,
@@ -823,7 +1161,8 @@ function Cameras() {
       ai_supported: form.ai_supported,
       rtsp_supported:
         form.connection_type === 'RTSP' ||
-        streamUrl.toLowerCase().startsWith('rtsp://'),
+        streamUrl.toLowerCase().startsWith('rtsp://') ||
+        streamUrl.toLowerCase().startsWith('rtsps://'),
     }
 
     if (form.password) {
@@ -963,9 +1302,7 @@ function Cameras() {
     liveToken: string,
   ) => {
     const version = streamVersion[cameraId] || 0
-    const backendOrigin =
-      import.meta.env.VITE_API_ORIGIN ||
-      'http://127.0.0.1:8000'
+    const backendOrigin = getApiOrigin()
 
     return `${backendOrigin}/api/cameras/${cameraId}/live/?access_token=${encodeURIComponent(
       liveToken,
@@ -984,6 +1321,26 @@ function Cameras() {
 
         <div className="camera-header-actions">
           <button
+            className="camera-auto-search-button"
+            onClick={() => runCameraDiscovery('network')}
+            disabled={discoveryBusy !== null}
+          >
+            {discoveryBusy === 'network'
+              ? 'Searching cameras...'
+              : 'Auto Search Cameras'}
+          </button>
+
+          <button
+            className="camera-refresh-button"
+            onClick={() => runCameraDiscovery('local')}
+            disabled={discoveryBusy !== null}
+          >
+            {discoveryBusy === 'local'
+              ? 'Scanning devices...'
+              : 'Scan USB Camera'}
+          </button>
+
+          <button
             className="camera-refresh-button"
             onClick={loadCameras}
             disabled={loading}
@@ -1000,6 +1357,56 @@ function Cameras() {
         </div>
       </div>
 
+      <section className="camera-discovery-panel">
+        <div className="camera-discovery-heading">
+          <h3>Find and Connect Cameras</h3>
+          <p>
+            Use <strong>Auto Search Cameras</strong> to look for ONVIF and
+            RTSP devices on this local network, or <strong>Scan USB
+            Camera</strong> for devices attached to this computer. Select a
+            result to test its video and add it.
+          </p>
+        </div>
+
+        {discoveryMessage && (
+          <div className="camera-discovery-message">
+            {discoveryMessage}
+          </div>
+        )}
+        {discoveryDevices.length > 0 && (
+          <div className="camera-discovery-results">
+            {discoveryDevices.map((device) => (
+              <article
+                className="camera-discovery-result"
+                key={device.id}
+              >
+                <div>
+                  <strong>{device.name}</strong>
+                  <span>
+                    {device.host
+                      ? `${device.host}:${device.port}`
+                      : device.stream_url}
+                  </span>
+                  <small>
+                    {[device.manufacturer, device.model]
+                      .filter(Boolean)
+                      .join(' · ') || device.protocol}
+                    {' · '}
+                    {device.status}
+                  </small>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => selectDiscoveredCamera(device)}
+                >
+                  Connect / Add
+                </button>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
       {showCameraForm && (
         <form className="camera-form" onSubmit={saveCamera}>
           <div className="camera-form-header">
@@ -1008,7 +1415,8 @@ function Cameras() {
                 {editingCamera ? 'Edit Camera' : 'Add Camera'}
               </h3>
               <p>
-                Configure camera details and its main stream.
+                Add IP cameras, ONVIF devices, DVR/NVR systems, local USB cameras,
+                or compatible network streams.
               </p>
             </div>
 
@@ -1033,26 +1441,75 @@ function Cameras() {
             </label>
 
             <label>
-              Protocol/type
+              Camera type
               <select
                 value={form.connection_type}
                 onChange={(event) =>
                   setForm({
                     ...form,
                     connection_type: event.target.value,
+                    port:
+                      event.target.value === 'RTSP'
+                        ? 554
+                        : event.target.value === 'ONVIF'
+                          ? 80
+                          : form.port,
                   })
                 }
               >
-                <option value="RTSP">RTSP</option>
-                <option value="ONVIF">ONVIF</option>
-                <option value="NVR">NVR</option>
-                <option value="LOCAL">Local</option>
-                <option value="OTHER">Other</option>
+                <option value="RTSP">IP camera (RTSP / RTSPS)</option>
+                <option value="ONVIF">ONVIF camera</option>
+                <option value="NVR">DVR / NVR system</option>
+                <option value="LOCAL">Local USB / built-in camera</option>
+                <option value="OTHER">Other network stream (RTSP / HTTP / HTTPS)</option>
               </select>
             </label>
 
+            <p className="camera-form-hint wide">
+              {form.connection_type === 'LOCAL'
+                ? 'Select a camera attached to this PC using Scan Local Devices.'
+                : form.connection_type === 'ONVIF'
+                  ? 'Enter the ONVIF device address and credentials, resolve its video stream, then test it before saving.'
+                  : form.connection_type === 'NVR'
+                    ? 'Use the NVR/DVR video stream URL. For multi-channel systems, include the channel in the stream path.'
+                    : form.connection_type === 'OTHER'
+                      ? 'Supported stream URL schemes: rtsp://, rtsps://, http://, and https://.'
+                      : 'Enter an RTSP/RTSPS video URL. You can scan the network or use Find Working Stream to test common paths.'}
+            </p>
+
+            <label>
+              Camera / recorder IP or host
+              <input
+                value={form.host}
+                onChange={(event) =>
+                  setForm({ ...form, host: event.target.value })
+                }
+                placeholder="192.168.1.50"
+              />
+            </label>
+
+            <label>
+              Connection port (optional)
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                value={form.port ?? ''}
+                onChange={(event) =>
+                  setForm({
+                    ...form,
+                    port: event.target.value
+                      ? Number(event.target.value)
+                      : null,
+                  })
+                }
+              />
+            </label>
+
             <label className="wide">
-              RTSP/stream URL
+              {form.connection_type === 'LOCAL'
+                ? 'Local device source'
+                : 'RTSP/stream URL'}
               <input
                 value={form.main_stream_url}
                 onChange={(event) =>
@@ -1061,7 +1518,15 @@ function Cameras() {
                     main_stream_url: event.target.value,
                   })
                 }
-                placeholder="rtsp://camera-host/stream"
+                placeholder={
+                  form.connection_type === 'LOCAL'
+                    ? 'Select a local device above'
+                    : form.connection_type === 'OTHER'
+                      ? 'rtsp://, rtsps://, http://, or https:// stream URL'
+                      : form.connection_type === 'NVR'
+                        ? 'rtsp://recorder-host:554/channel-path'
+                        : 'rtsp://camera-host:554/stream'
+                }
                 required
               />
             </label>
@@ -1173,10 +1638,47 @@ function Cameras() {
           </div>
 
           <div className="camera-form-actions">
+            {form.connection_type === 'ONVIF' && (
+              <button
+                disabled={testingFormConnection}
+                onClick={handleResolveOnvifStream}
+                type="button"
+              >
+                Resolve Stream URI
+              </button>
+            )}
+            {form.connection_type !== 'LOCAL' && form.host && (
+              <button
+                disabled={testingFormConnection}
+                onClick={handleFindRtspStream}
+                type="button"
+              >
+                {testingFormConnection
+                  ? 'Finding stream...'
+                  : 'Find Working Stream'}
+              </button>
+            )}
+            <button
+              disabled={
+                testingFormConnection ||
+                !form.main_stream_url.trim()
+              }
+              onClick={handleTestFormConnection}
+              type="button"
+            >
+              {testingFormConnection
+                ? 'Testing...'
+                : 'Test Connection'}
+            </button>
             <button disabled={savingCamera} type="submit">
               {savingCamera ? 'Saving...' : 'Save Camera'}
             </button>
           </div>
+          {formTestResult && (
+            <div className="camera-form-test-result">
+              {formTestResult}
+            </div>
+          )}
         </form>
       )}
 
@@ -1257,9 +1759,6 @@ function Cameras() {
               Boolean(liveToken) &&
               !streamFailed
 
-            const cameraRotation =
-              rotation[camera.id] || 0
-
             const view =
               digitalView[camera.id] ||
               DEFAULT_DIGITAL_VIEW
@@ -1338,7 +1837,6 @@ function Cameras() {
                       style={{
                         transform:
                           `translate(${view.panX}%, ${view.panY}%) ` +
-                          `rotate(${cameraRotation}deg) ` +
                           `scale(${view.zoom})`,
                         transformOrigin: 'center center',
                       }}
@@ -1370,36 +1868,7 @@ function Cameras() {
                   <div className="camera-view-toolbar">
                     <button
                       type="button"
-                      title="Rotate left"
-                      onClick={() =>
-                        handleRotate(
-                          camera.id,
-                          -1,
-                        )
-                      }
-                    >
-                      LEFT
-                    </button>
-
-                    <span>
-                      {cameraRotation} deg
-                    </span>
-
-                    <button
-                      type="button"
-                      title="Rotate right"
-                      onClick={() =>
-                        handleRotate(
-                          camera.id,
-                          1,
-                        )
-                      }
-                    >
-                      RIGHT
-                    </button>
-
-                    <button
-                      type="button"
+                      aria-label="Retry camera live stream"
                       title="Reconnect live stream"
                       onClick={() =>
                         handleReconnect(
@@ -1412,9 +1881,14 @@ function Cameras() {
 
                     <button
                       type="button"
-                      title={
+                      aria-label={
                         fullscreenId === camera.id
                           ? 'Exit fullscreen'
+                          : 'Enter fullscreen'
+                      }
+                      title={
+                        fullscreenId === camera.id
+                          ? 'Exit fullscreen (or press Esc)'
                           : 'Fullscreen'
                       }
                       onClick={() =>
@@ -1423,307 +1897,233 @@ function Cameras() {
                         )
                       }
                     >
-                      {fullscreenId === camera.id
-                        ? 'FULL'
-                        : 'FULL'}
+                      {fullscreenId === camera.id ? 'EXIT' : 'FULL'}
                     </button>
                   </div>
 
                   <div className="camera-digital-controls">
-                    <div className="camera-control-group">
-                      <strong>DIGITAL VIEW</strong>
+                    <div className="camera-control-group camera-viewpoint-group">
+                      <strong>AKS VisionX · VIEW POINT</strong>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          moveDigital(
-                            camera.id,
-                            0,
-                            -6,
-                          )
-                        }
-                      >
-                        UP
-                      </button>
-
-                      <div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            moveDigital(
-                              camera.id,
-                              -6,
-                              0,
-                            )
-                          }
-                        >
-                          LEFT
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() =>
-                            resetDigitalView(
-                              camera.id,
-                            )
-                          }
-                        >
-                          RESET
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() =>
-                            moveDigital(
-                              camera.id,
-                              6,
-                              0,
-                            )
-                          }
-                        >
-                          RIGHT
-                        </button>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          moveDigital(
-                            camera.id,
-                            0,
-                            6,
-                          )
-                        }
-                      >
-                        DOWN
-                      </button>
-
-                      <div className="camera-zoom-row">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            zoomOut(camera.id)
-                          }
-                        >
-                          ZOOM -
-                        </button>
-
-                        <span>
-                          {Math.round(
-                            view.zoom * 100,
-                          )}%
-                        </span>
-
-                        <button
-                          type="button"
-                          onClick={() =>
-                            zoomIn(camera.id)
-                          }
-                        >
-                          ZOOM +
-                        </button>
-                      </div>
-                    </div>
-
-                    <div
-                      className={`camera-control-group camera-ptz-group ${
-                        hasPhysicalPTZ
-                          ? 'ptz-supported'
-                          : 'ptz-unavailable'
-                      }`}
-                    >
-                      <strong>
-                        {hasPhysicalPTZ
-                          ? 'PHYSICAL PTZ'
-                          : 'PTZ'}
-                      </strong>
-
-                      {hasPhysicalPTZ ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={
-                              cameraPTZBusy
-                            }
-                            onClick={() =>
-                              void ptzMove(
-                                camera.id,
-                                0,
-                                0.7,
-                                0,
-                              )
-                            }
-                          >
-                            UP
-                          </button>
-
-                          <div>
-                            <button
-                              type="button"
-                              disabled={
-                                cameraPTZBusy
-                              }
-                              onClick={() =>
-                                void ptzMove(
-                                  camera.id,
-                                  -0.7,
-                                  0,
-                                  0,
-                                )
-                              }
+                      <div className="camera-viewpoint-controls">
+                        {hasPhysicalPTZ ? (
+                          <div className="camera-physical-controls">
+                            <div
+                              className="camera-pan-tilt-pad"
+                              role="group"
+                              aria-label={`${camera.name} physical pan and tilt`}
                             >
-                              LEFT
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void ptzStop(
-                                  camera.id,
-                                )
-                              }
-                            >
-                              STOP
-                            </button>
-
-                            <button
-                              type="button"
-                              disabled={
-                                cameraPTZBusy
-                              }
-                              onClick={() =>
-                                void ptzMove(
-                                  camera.id,
-                                  0.7,
-                                  0,
-                                  0,
-                                )
-                              }
-                            >
-                              RIGHT
-                            </button>
-                          </div>
-
-                          <button
-                            type="button"
-                            disabled={
-                              cameraPTZBusy
-                            }
-                            onClick={() =>
-                              void ptzMove(
-                                camera.id,
-                                0,
-                                -0.7,
-                                0,
-                              )
-                            }
-                          >
-                            DOWN
-                          </button>
-
-                          <div className="camera-zoom-row">
-                            <button
-                              type="button"
-                              disabled={
-                                cameraPTZBusy
-                              }
-                              onClick={() =>
-                                void ptzMove(
-                                  camera.id,
-                                  0,
-                                  0,
-                                  -0.7,
-                                )
-                              }
-                            >
-                              ZOOM -
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void ptzHome(
-                                  camera.id,
-                                )
-                              }
-                            >
-                              HOME
-                            </button>
-
-                            <button
-                              type="button"
-                              disabled={
-                                cameraPTZBusy
-                              }
-                              onClick={() =>
-                                void ptzMove(
-                                  camera.id,
-                                  0,
-                                  0,
-                                  0.7,
-                                )
-                              }
-                            >
-                              ZOOM +
-                            </button>
-                          </div>
-
-                          {(
-                            ptzPresets[
-                              camera.id
-                            ] || []
-                          ).length > 0 && (
-                            <select
-                              defaultValue=""
-                              onChange={(
-                                event,
-                              ) => {
-                                const value =
-                                  event.target
-                                    .value
-
-                                if (value) {
-                                  void ptzPreset(
+                              <button
+                                type="button"
+                                className="pan-tilt-up"
+                                aria-label="Tilt camera up"
+                                title="Tilt up"
+                                disabled={cameraPTZBusy}
+                                onClick={() =>
+                                  void ptzMove(
                                     camera.id,
-                                    value,
+                                    0,
+                                    0.7,
+                                    0,
                                   )
-
-                                  event.target.value =
-                                    ''
                                 }
-                              }}
-                            >
-                              <option value="">
-                                PRESET
-                              </option>
-
-                              {(
-                                ptzPresets[
-                                  camera.id
-                                ] || []
-                              ).map(
-                                (preset) => (
-                                  <option
-                                    key={
-                                      preset.token
+                              >
+                                ▲
+                              </button>
+                              <button
+                                type="button"
+                                className="pan-tilt-left"
+                                aria-label="Pan camera left"
+                                title="Pan left"
+                                disabled={cameraPTZBusy}
+                                onClick={() =>
+                                  void ptzMove(
+                                    camera.id,
+                                    -0.7,
+                                    0,
+                                    0,
+                                  )
+                                }
+                              >
+                                ◀
+                              </button>
+                              <button
+                                type="button"
+                                className="pan-tilt-stop"
+                                aria-label="Stop camera movement"
+                                title="Stop"
+                                onClick={() =>
+                                  void ptzStop(camera.id)
+                                }
+                              >
+                                ●
+                              </button>
+                              <button
+                                type="button"
+                                className="pan-tilt-right"
+                                aria-label="Pan camera right"
+                                title="Pan right"
+                                disabled={cameraPTZBusy}
+                                onClick={() =>
+                                  void ptzMove(
+                                    camera.id,
+                                    0.7,
+                                    0,
+                                    0,
+                                  )
+                                }
+                              >
+                                ▶
+                              </button>
+                              <button
+                                type="button"
+                                className="pan-tilt-down"
+                                aria-label="Tilt camera down"
+                                title="Tilt down"
+                                disabled={cameraPTZBusy}
+                                onClick={() =>
+                                  void ptzMove(
+                                    camera.id,
+                                    0,
+                                    -0.7,
+                                    0,
+                                  )
+                                }
+                              >
+                                ▼
+                              </button>
+                            </div>
+                            <div className="camera-physical-zoom">
+                              <button
+                                type="button"
+                                aria-label="Zoom camera out"
+                                title="Optical zoom out"
+                                disabled={cameraPTZBusy}
+                                onClick={() =>
+                                  void ptzMove(
+                                    camera.id,
+                                    0,
+                                    0,
+                                    -0.7,
+                                  )
+                                }
+                              >
+                                ZOOM −
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="Move camera to home position"
+                                title="Go to home position"
+                                onClick={() =>
+                                  void ptzHome(camera.id)
+                                }
+                              >
+                                HOME
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="Zoom camera in"
+                                title="Optical zoom in"
+                                disabled={cameraPTZBusy}
+                                onClick={() =>
+                                  void ptzMove(
+                                    camera.id,
+                                    0,
+                                    0,
+                                    0.7,
+                                  )
+                                }
+                              >
+                                ZOOM +
+                              </button>
+                              {(ptzPresets[camera.id] || []).length > 0 && (
+                                <select
+                                  aria-label="Camera PTZ preset"
+                                  defaultValue=""
+                                  onChange={(event) => {
+                                    const value = event.target.value
+                                    if (value) {
+                                      void ptzPreset(camera.id, value)
+                                      event.target.value = ''
                                     }
-                                    value={
-                                      preset.token
-                                    }
-                                  >
-                                    {preset.name ||
-                                      preset.token}
-                                  </option>
-                                ),
+                                  }}
+                                >
+                                  <option value="">PRESET</option>
+                                  {(ptzPresets[camera.id] || []).map((preset) => (
+                                    <option key={preset.token} value={preset.token}>
+                                      {preset.name || preset.token}
+                                    </option>
+                                  ))}
+                                </select>
                               )}
-                            </select>
-                          )}
-                        </>
-                      ) : (
-                        <span className="camera-ptz-unavailable">
-                          Physical PTZ not supported
-                        </span>
-                      )}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="camera-ptz-unavailable">
+                            <span>
+                              {ptzChecking[camera.id]
+                                ? 'Checking ONVIF PTZ...'
+                                : cameraPTZ?.detail ||
+                                  (camera.connection_type === 'ONVIF'
+                                    ? 'PTZ not detected'
+                                    : 'Enable ONVIF to check motorized PTZ')}
+                            </span>
+                            {(camera.connection_type === 'ONVIF' ||
+                              camera.onvif_supported ||
+                              camera.ptz_supported) && (
+                              <button
+                                type="button"
+                                disabled={ptzChecking[camera.id]}
+                                onClick={() =>
+                                  void checkCameraPTZ(
+                                    camera.id,
+                                    true,
+                                  )
+                                }
+                              >
+                                {ptzChecking[camera.id]
+                                  ? 'CHECKING...'
+                                  : 'CHECK PTZ'}
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="camera-zoom-row">
+                          <button
+                            type="button"
+                            aria-label="Zoom out digital view"
+                            title="Digital zoom out"
+                            onClick={() => zoomOut(camera.id)}
+                          >
+                            −
+                          </button>
+                          <span>
+                            VIEW {Math.round(view.zoom * 100)}%
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Zoom in digital view"
+                            title="Digital zoom in"
+                            onClick={() => zoomIn(camera.id)}
+                          >
+                            +
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Reset digital view"
+                            title="Reset zoom and view point"
+                            onClick={() => resetDigitalView(camera.id)}
+                            disabled={
+                              view.zoom === 1 &&
+                              view.panX === 0 &&
+                              view.panY === 0
+                            }
+                          >
+                            RESET VIEW
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   </div>
 
@@ -1752,17 +2152,35 @@ function Cameras() {
                       </small>
                     </div>
 
-                    <span
-                      className={`running-state ${
-                        isRunning
-                          ? 'running'
-                          : 'stopped'
-                      }`}
-                    >
-                      {isRunning
-                        ? 'RUNNING'
-                        : 'STOPPED'}
-                    </span>
+                    <div className="camera-card-actions">
+                      <span
+                        className={`running-state ${
+                          isRunning
+                            ? 'running'
+                            : 'stopped'
+                        }`}
+                      >
+                        {isRunning
+                          ? 'RUNNING'
+                          : 'STOPPED'}
+                      </span>
+                      <button
+                        type="button"
+                        className="camera-fullscreen-button"
+                        aria-label={
+                          fullscreenId === camera.id
+                            ? `Exit fullscreen for ${camera.name}`
+                            : `Open ${camera.name} in fullscreen`
+                        }
+                        onClick={() =>
+                          void handleFullscreen(camera.id)
+                        }
+                      >
+                        {fullscreenId === camera.id
+                          ? 'EXIT FULL SCREEN'
+                          : 'FULL SCREEN'}
+                      </button>
+                    </div>
                   </div>
 
                   <div
@@ -1779,6 +2197,29 @@ function Cameras() {
                         ? 'Waiting for storage/frame'
                         : 'Recording idle'}
                   </div>
+
+                  {camera.ai_supported && (
+                    <div
+                      className={`camera-ai-health ${
+                        camera.ai_overlay_available
+                          ? 'healthy'
+                          : 'unavailable'
+                      }`}
+                      role="status"
+                    >
+                      <strong>
+                        {camera.ai_overlay_available
+                          ? 'AI DETECTION ACTIVE'
+                          : 'AI DETECTION NOT READY'}
+                      </strong>
+                      <span>
+                        {camera.ai_error ||
+                          (camera.ai_overlay_available
+                            ? `${camera.ai_person_count || 0} people · ${camera.ai_vehicle_count || 0} vehicles`
+                            : 'Waiting for first successful inference frame.')}
+                      </span>
+                    </div>
+                  )}
 
                   <div className="camera-meta">
                     <div>

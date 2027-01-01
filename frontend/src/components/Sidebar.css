@@ -32,16 +32,11 @@
   font-size: 10px;
 }
 
-.sidebar .brand-mark {
-  width: 40px;
+.sidebar-brand-mark {
+  flex: 0 0 42px;
+  width: 42px;
   height: 40px;
-  display: grid;
-  place-items: center;
-  border-radius: 11px;
-  background: linear-gradient(135deg, #1677ff, #00c2ff);
-  color: white;
-  font-size: 14px;
-  font-weight: 800;
+  object-fit: contain;
 }
 
 .sidebar-section-title {

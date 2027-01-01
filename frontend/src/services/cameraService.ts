@@ -55,12 +55,129 @@ export type CameraPayload = {
   username: string
   credential_encrypted?: string
   connection_type: string
+  host?: string
+  port?: number | null
+  manufacturer?: string
+  model?: string
+  onvif_supported?: boolean
   description: string
   location: string
   enabled: boolean
   recording_enabled: boolean
   ai_supported: boolean
   rtsp_supported: boolean
+}
+
+export type CameraDiscoveryResult = {
+  id: string
+  name: string
+  manufacturer: string
+  model: string
+  host: string
+  port: number | null
+  connection_type: string
+  protocol: string
+  status: string
+  stream_url?: string
+  width?: number
+  height?: number
+}
+
+type CameraDiscoveryResponse = {
+  devices: CameraDiscoveryResult[]
+  detail: string
+  networks_scanned?: string[]
+}
+
+export async function discoverOnvifCameras(token: string) {
+  const response = await axios.get(
+    `${API}/cameras/discover-onvif/`,
+    authConfig(token),
+  )
+
+  return response.data as CameraDiscoveryResponse
+}
+
+export async function discoverNetworkCameras(token: string) {
+  const response = await axios.get(
+    `${API}/cameras/discover-network/`,
+    authConfig(token),
+  )
+
+  return response.data as CameraDiscoveryResponse
+}
+
+export async function discoverLocalCameras(token: string) {
+  const response = await axios.get(
+    `${API}/cameras/discover-local/`,
+    authConfig(token),
+  )
+
+  return response.data as CameraDiscoveryResponse
+}
+
+export async function resolveOnvifStream(
+  token: string,
+  camera: {
+    host: string
+    port: number
+    username: string
+    password: string
+  },
+) {
+  const response = await axios.post(
+    `${API}/cameras/resolve-onvif-stream/`,
+    camera,
+    authConfig(token),
+  )
+
+  return response.data as { stream_url: string }
+}
+
+export async function findRtspStream(
+  token: string,
+  camera: {
+    host: string
+    port: number
+    username: string
+    password: string
+  },
+) {
+  const response = await axios.post(
+    `${API}/cameras/find-rtsp-stream/`,
+    camera,
+    authConfig(token),
+  )
+
+  return response.data as {
+    stream_url: string
+    width: number
+    height: number
+  }
+}
+
+export async function testCameraStream(
+  token: string,
+  camera: {
+    stream_url: string
+    connection_type: string
+    username: string
+    password: string
+  },
+) {
+  const response = await axios.post(
+    `${API}/cameras/test-stream/`,
+    camera,
+    authConfig(token),
+  )
+
+  return response.data as {
+    status: string
+    detail: string
+    fps?: number
+    width?: number
+    height?: number
+  }
 }
 
 export async function createCamera(

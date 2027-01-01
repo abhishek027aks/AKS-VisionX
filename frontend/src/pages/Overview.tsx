@@ -17,6 +17,7 @@ import {
   getRecordings,
   type Recording,
 } from '../services/recordingService'
+import { getApiOrigin } from '../services/apiOrigin'
 
 import './Overview.css'
 
@@ -533,11 +534,7 @@ function Overview({
             {primaryCamera &&
             liveToken ? (
               <img
-                src={`${(
-                  import.meta.env
-                    .VITE_API_ORIGIN ||
-                  'http://127.0.0.1:8000'
-                )}/api/cameras/${
+                src={`${getApiOrigin()}/api/cameras/${
                   primaryCamera.id
                 }/live/?access_token=${encodeURIComponent(
                   liveToken,
