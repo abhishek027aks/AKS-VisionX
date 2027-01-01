@@ -213,7 +213,7 @@ class CameraViewSet(viewsets.ModelViewSet):
             permission_classes = [IsOperatorOrAbove]
 
         elif self.action == "destroy":
-            permission_classes = [IsOperatorOrAbove]
+            permission_classes = [IsAdminOrSuperAdmin]
 
         else:
             permission_classes = [IsAuthenticated]

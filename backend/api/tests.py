@@ -847,7 +847,7 @@ class CameraAPIAuthorizationTests(TestCase):
             f"/api/cameras/{self.camera_a.id}/"
         )
 
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 403, response.data)
 
         self.assertTrue(
             Camera.objects.filter(pk=self.camera_a.id).exists()

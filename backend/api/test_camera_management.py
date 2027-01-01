@@ -249,14 +249,14 @@ class CameraManagementAPITests(TestCase):
 
         self.assertEqual(response.status_code, 403)
 
-    def test_operator_can_delete_camera_without_history(self):
+    def test_operator_cannot_delete_camera_without_history(self):
         camera = self.create_camera()
         self.authenticate(self.operator)
 
         response = self.client.delete(f"/api/cameras/{camera.id}/")
 
-        self.assertEqual(response.status_code, 204)
-        self.assertFalse(Camera.objects.filter(pk=camera.id).exists())
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertTrue(Camera.objects.filter(pk=camera.id).exists())
 
     def test_viewer_cannot_delete_camera(self):
         camera = self.create_camera()
