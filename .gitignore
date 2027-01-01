@@ -42,6 +42,8 @@ data/recordings/
 *.jpeg
 *.png
 !frontend/src/assets/aks-visionx-logo.png
+!frontend/src/assets/aks-visionx-icon.png
+!frontend/public/aks-visionx-icon.png
 !frontend/android/app/src/main/res/**/*.png
 
 # Backups
