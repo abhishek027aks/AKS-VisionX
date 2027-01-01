@@ -2,7 +2,7 @@ name: Deploy AKS VisionX website
 
 on:
   push:
-    branches: [main, abhishek027aks-complete-missing-files]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
