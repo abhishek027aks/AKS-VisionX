@@ -31,8 +31,10 @@ if (
     $process.CommandLine -like '*manage.py*runserver*' -and
     $process.CommandLine -like '*--noreload*' -and
     $process.CommandLine -match '127\.0\.0\.1:(\d{4,5})' -and
-    [int]$Matches[1] -ge 8000 -and
-    [int]$Matches[1] -le 8099
+    (
+        [int]$Matches[1] -eq 5173 -or
+        ([int]$Matches[1] -ge 8000 -and [int]$Matches[1] -le 8099)
+    )
 ) {
     Stop-Process -Id $processId
 }

@@ -44,3 +44,18 @@ test('reports when every port in the configured range is occupied', async () => 
     )
   }
 })
+
+test('does not fall back when the only authorized origin port is occupied', async () => {
+  const occupied = await listen()
+  const port = occupied.address().port
+  try {
+    await assert.rejects(
+      findAvailablePort(port, port),
+      /No free local port is available/,
+    )
+  } finally {
+    await new Promise((resolve, reject) =>
+      occupied.close((error) => error ? reject(error) : resolve()),
+    )
+  }
+})

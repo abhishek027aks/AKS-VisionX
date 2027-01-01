@@ -103,14 +103,14 @@ publisher warning until a trusted code-signing certificate is configured.
 
 The application supports password sign-in and self-service account creation.
 To enable Google sign-in, create a Google OAuth **Web application** client ID
-and add the authorized JavaScript origins used by your install. The desktop
-app normally starts at `http://127.0.0.1:8000`; if that port is occupied, it
-chooses the next free port through `8099`. Add
-`http://127.0.0.1:8000` through `http://127.0.0.1:8099` if Google sign-in must
-work regardless of which fallback port is selected. For local web development,
-also add `http://127.0.0.1:5173` and `http://localhost:5173`. Set the public
-`GOOGLE_CLIENT_ID` value in `backend\.env`, then restart the application. Do
-not put an OAuth client secret in the application. Google sign-in verifies
+and add the authorized JavaScript origin `http://localhost:5173`. The desktop
+app uses this fixed origin because Google treats every host and port as a
+separate origin; it will not silently switch to a different port if 5173 is
+occupied. Close the other app using port 5173 before starting AKS VisionX.
+For local Vite development, `http://localhost:5173` is the same origin. For a
+hosted website, also add its exact origin in Google Cloud Console. Set the
+public `GOOGLE_CLIENT_ID` value in `backend\.env`, then restart the application.
+Do not put an OAuth client secret in the application. Google sign-in verifies
 the ID token and requires Google's `email_verified` claim; password-created
 accounts do not send email verification links.
 

@@ -4,6 +4,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { findAvailablePort } = require('./port.cjs')
 
+const googleSignInPort = 5173
 let appUrl
 let healthUrl
 const isPackaged = app.isPackaged
@@ -350,9 +351,9 @@ async function startApplication() {
   try {
     updateStartupSplash(10, 'Preparing your camera service...')
     updateStartupSplash(25, 'Checking the AI runtime...')
-    let port = await findAvailablePort()
+    const port = await findAvailablePort(googleSignInPort, googleSignInPort)
     while (true) {
-      appUrl = `http://127.0.0.1:${port}/`
+      appUrl = `http://localhost:${port}/`
       healthUrl = `${appUrl}api/health/`
       startupOutput = ''
       backendStarting = true
@@ -365,13 +366,16 @@ async function startApplication() {
       } catch (error) {
         backendStarting = false
         const addressInUse = /port is already in use/i.test(startupOutput)
-        if (addressInUse && port < 8099) {
+        if (addressInUse) {
           if (backendProcess && backendProcess.exitCode === null) {
             backendProcess.kill()
           }
           backendProcess = undefined
-          port = await findAvailablePort(port + 1, 8099)
-          continue
+          throw new Error(
+            `Port ${googleSignInPort} is already in use. ` +
+            'Google sign-in requires http://localhost:5173. ' +
+            'Close the other app using this port and restart AKS VisionX.',
+          )
         }
         throw error
       }

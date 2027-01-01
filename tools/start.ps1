@@ -15,12 +15,17 @@ $stdout = Join-Path $logDir 'server.out.log'
 $stderr = Join-Path $logDir 'server.err.log'
 $firstPort = 8000
 $lastPort = 8099
+$googleSignInPort = 5173
 
 function Get-VisionXServerPort([string]$CommandLine) {
-    if ($CommandLine -match '127\.0\.0\.1:(\d{4,5})' -and
-        [int]$Matches[1] -ge $firstPort -and
-        [int]$Matches[1] -le $lastPort) {
-        return [int]$Matches[1]
+    if ($CommandLine -match '127\.0\.0\.1:(\d{4,5})') {
+        $port = [int]$Matches[1]
+        if (
+            $port -eq $googleSignInPort -or
+            ($port -ge $firstPort -and $port -le $lastPort)
+        ) {
+            return $port
+        }
     }
 
     return $null
@@ -40,27 +45,23 @@ function Test-VisionXServer([int]$Port) {
 }
 
 function Find-FreePort {
-    for ($port = $firstPort; $port -le $lastPort; $port++) {
-        $listener = $null
-        try {
-            $listener = [System.Net.Sockets.TcpListener]::new(
-                [System.Net.IPAddress]::Parse('127.0.0.1'),
-                $port
-            )
-            $listener.Start()
-            return $port
-        }
-        catch [System.Net.Sockets.SocketException] {
-            continue
-        }
-        finally {
-            if ($listener) {
-                $listener.Stop()
-            }
+    $listener = $null
+    try {
+        $listener = [System.Net.Sockets.TcpListener]::new(
+            [System.Net.IPAddress]::Parse('127.0.0.1'),
+            $googleSignInPort
+        )
+        $listener.Start()
+        return $googleSignInPort
+    }
+    catch [System.Net.Sockets.SocketException] {
+        throw "Port $googleSignInPort is unavailable. Google sign-in requires http://localhost:$googleSignInPort. Close the app using this port and try again."
+    }
+    finally {
+        if ($listener) {
+            $listener.Stop()
         }
     }
-
-    throw "No free local port is available between $firstPort and $lastPort."
 }
 
 if (-not (Test-Path $python)) {
@@ -84,8 +85,13 @@ if (Test-Path $pidFile) {
         ) {
             $runningPort = Get-VisionXServerPort $running.CommandLine
             if ($runningPort -and (Test-VisionXServer $runningPort)) {
-                Start-Process "http://127.0.0.1:$runningPort/"
-                exit 0
+                if ($runningPort -eq $googleSignInPort) {
+                    Start-Process "http://localhost:$runningPort/"
+                    exit 0
+                }
+
+                Stop-Process -Id $runningId
+                Wait-Process -Id $runningId -Timeout 10 -ErrorAction SilentlyContinue
             }
         }
     }
@@ -132,4 +138,4 @@ if (-not $ready) {
     throw "Django did not become ready. Review $stderr."
 }
 
-Start-Process "http://127.0.0.1:$port/"
+Start-Process "http://localhost:$port/"
