@@ -85,6 +85,7 @@ installer/windows/build/
 # Temporary
 *.tmp
 *.temp
+/releases/
 
 # OS
 Thumbs.db

@@ -1,21 +1,10 @@
-from django.db import migrations, models
+from django.db import migrations
 
 
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("accounts", "0002_organization_user_organization"),
+        ("accounts", "0003_add_google_subject"),
     ]
 
-    operations = [
-        migrations.AddField(
-            model_name="user",
-            name="google_subject",
-            field=models.CharField(
-                blank=True,
-                max_length=255,
-                null=True,
-                unique=True,
-            ),
-        ),
-    ]
+    operations = []

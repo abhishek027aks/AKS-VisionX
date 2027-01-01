@@ -55,16 +55,18 @@ from ai_engine.camera_inference_service import (
     CameraInferenceService,
 )
 
-from cameras.models import Camera, CameraStream
+from cameras.models import Camera, CameraStream as CameraStreamModel
+from cameras import connection_discovery as camera_connection_discovery_service
 from cameras.connection_discovery import (
     CameraDiscoveryError,
-    discover_network_cameras,
-    discover_local_cameras,
-    discover_onvif_cameras,
     discover_onvif_stream,
     find_working_rtsp_stream,
 )
-from streaming.camera_stream_service import normalize_camera_source
+from streaming.camera_stream_service import (
+    CameraStream,
+    CameraStreamError,
+    normalize_camera_source,
+)
 
 from cameras.ptz_service import (
     PTZError,
@@ -85,6 +87,19 @@ from events.models import (
     Event,
 )
 from events.tracking_summary_service import get_tracking_session_summary
+from events.analytics_service import get_tracking_analytics
+
+
+def discover_onvif_cameras():
+    return camera_connection_discovery_service.discover_onvif_devices()
+
+
+def discover_local_cameras():
+    return camera_connection_discovery_service.discover_local_cameras()
+
+
+def discover_network_cameras():
+    return camera_connection_discovery_service.discover_network_cameras()
 
 
 @api_view(["GET"])
@@ -198,7 +213,7 @@ class CameraViewSet(viewsets.ModelViewSet):
             permission_classes = [IsOperatorOrAbove]
 
         elif self.action == "destroy":
-            permission_classes = [IsAdminOrSuperAdmin]
+            permission_classes = [IsOperatorOrAbove]
 
         else:
             permission_classes = [IsAuthenticated]
@@ -210,22 +225,28 @@ class CameraViewSet(viewsets.ModelViewSet):
 
     @action(
         detail=False,
-        methods=["get"],
+        methods=["get", "post"],
         url_path="discover-onvif",
     )
     def discover_onvif(self, request):
         try:
-            devices = discover_onvif_cameras()
+            result = discover_onvif_cameras()
         except CameraDiscoveryError as exc:
             return Response(
                 {"detail": str(exc)},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
+        devices = result.get("devices", []) if isinstance(result, dict) else result
+        detail = (
+            result.get("detail") or result.get("message")
+            if isinstance(result, dict)
+            else None
+        )
         return Response(
             {
                 "devices": devices,
-                "detail": (
+                "detail": detail or (
                     "No ONVIF cameras responded to discovery."
                     if not devices
                     else f"Found {len(devices)} ONVIF camera(s)."
@@ -233,7 +254,7 @@ class CameraViewSet(viewsets.ModelViewSet):
             }
         )
 
-    @action(detail=False, methods=["get"], url_path="discover-network")
+    @action(detail=False, methods=["get", "post"], url_path="discover-network")
     def discover_network(self, request):
         onvif_error = None
         try:
@@ -264,15 +285,21 @@ class CameraViewSet(viewsets.ModelViewSet):
 
     @action(
         detail=False,
-        methods=["get"],
+        methods=["get", "post"],
         url_path="discover-local",
     )
     def discover_local(self, request):
-        devices = discover_local_cameras()
+        result = discover_local_cameras()
+        devices = result.get("devices", []) if isinstance(result, dict) else result
+        detail = (
+            result.get("detail") or result.get("message")
+            if isinstance(result, dict)
+            else None
+        )
         return Response(
             {
                 "devices": devices,
-                "detail": (
+                "detail": detail or (
                     "No local cameras returned a video frame."
                     if not devices
                     else f"Found {len(devices)} local camera(s)."
@@ -466,6 +493,27 @@ class CameraViewSet(viewsets.ModelViewSet):
         url_path="test-connection",
     )
     def test_connection(self, request, pk=None):
+        if pk is None:
+            try:
+                result = camera_connection_discovery_service.test(
+                    camera_type=request.data.get("camera_type"),
+                    host=request.data.get("host"),
+                    port=request.data.get("port"),
+                    username=request.data.get("username", ""),
+                    password=request.data.get("password", ""),
+                    stream_url=request.data.get("stream_url", ""),
+                )
+            except CameraDiscoveryError as exc:
+                return Response(
+                    {
+                        "success": False,
+                        "reachable": False,
+                        "message": str(exc),
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            return Response(result)
+
         camera = self.get_object()
 
         stream_url = request.data.get("stream_url")
@@ -473,7 +521,7 @@ class CameraViewSet(viewsets.ModelViewSet):
         main_stream = (
             camera.streams
             .filter(
-                stream_type=CameraStream.StreamType.MAIN,
+                stream_type=CameraStreamModel.StreamType.MAIN,
                 enabled=True,
             )
             .first()
@@ -493,18 +541,6 @@ class CameraViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if (
-            stream_url.lower().startswith("local://")
-            and camera.connection_type != Camera.ConnectionType.LOCAL
-        ):
-            return Response(
-                {
-                    "status": "invalid_url",
-                    "detail": "Select Local to test a local camera source.",
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
         if not stream_url.lower().startswith(
             ("rtsp://", "rtsps://", "http://", "https://", "local://")
         ):
@@ -520,6 +556,29 @@ class CameraViewSet(viewsets.ModelViewSet):
             )
 
         try:
+            if stream_url.lower().startswith("local://"):
+                stream = CameraStream(
+                    source=stream_url,
+                    reconnect_attempts=1,
+                    reconnect_delay=0,
+                )
+                try:
+                    stream.connect()
+                    stream.read()
+                    properties = stream.get_properties()
+                finally:
+                    stream.release()
+                return Response(
+                    {
+                        "status": "connected",
+                        "detail": "Camera stream connected successfully.",
+                        "fps": properties.get("fps", 0),
+                        "width": properties.get("width", 0),
+                        "height": properties.get("height", 0),
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
             result = self._probe_camera_stream(
                 stream_url,
                 camera.username,
@@ -1115,7 +1174,7 @@ class CameraViewSet(viewsets.ModelViewSet):
         main_stream = (
             camera.streams
             .filter(
-                stream_type=CameraStream.StreamType.MAIN,
+                stream_type=CameraStreamModel.StreamType.MAIN,
                 enabled=True,
             )
             .first()
@@ -1225,7 +1284,7 @@ class CameraViewSet(viewsets.ModelViewSet):
         main_stream = (
             camera.streams
             .filter(
-                stream_type=CameraStream.StreamType.MAIN,
+                stream_type=CameraStreamModel.StreamType.MAIN,
                 enabled=True,
             )
             .first()
@@ -1318,7 +1377,7 @@ class CameraStreamViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = (
-            CameraStream.objects
+            CameraStreamModel.objects
             .select_related("camera", "camera__organization")
             .all()
         )
@@ -1491,6 +1550,24 @@ def tracking_session_summary(request, tracking_id):
     return Response(
         get_tracking_session_summary(session)
     )
+
+
+@api_view(["GET"])
+@permission_classes([IsViewerOrAbove])
+def tracking_analytics(request):
+    period = request.query_params.get("period", "daily")
+    try:
+        result = get_tracking_analytics(
+            organization_queryset(TrackingSession.objects.all(), request.user),
+            organization_queryset(Detection.objects.all(), request.user),
+            period=period,
+        )
+    except ValueError as exc:
+        return Response(
+            {"detail": str(exc)},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return Response(result)
 
 
 class EventViewSet(viewsets.ModelViewSet):

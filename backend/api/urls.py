@@ -34,6 +34,7 @@ from .views import (
     operator_test,
     super_admin_test,
     tracking_session_summary,
+    tracking_analytics,
     viewer_test,
 )
 from .auth_views import google_auth, google_config, register
@@ -118,6 +119,18 @@ router.register(
 
 
 urlpatterns = [
+    path(
+        "cameras/test-connection/",
+        CameraViewSet.as_view({"post": "test_connection"}),
+        name="camera-test-connection",
+    ),
+
+    path(
+        "analytics/tracking/",
+        tracking_analytics,
+        name="tracking-analytics",
+    ),
+
     path(
         "recordings/<int:pk>/ai-detections/",
         recording_ai_detections,

@@ -201,6 +201,10 @@ def discover_onvif_cameras(timeout=ONVIF_PROBE_TIMEOUT_SECONDS):
     return list(devices.values())
 
 
+def discover_onvif_devices(timeout=ONVIF_PROBE_TIMEOUT_SECONDS):
+    return discover_onvif_cameras(timeout)
+
+
 def _private_camera_networks():
     import psutil
 
@@ -474,6 +478,39 @@ def find_working_rtsp_stream(host, port, username="", password=""):
     raise CameraDiscoveryError(
         "No common stream path returned a video frame. Enter the camera's exact RTSP URL or check its vendor stream settings."
     )
+
+
+def test(camera_type, host="", port=None, username="", password="", stream_url=""):
+    connection_type = str(camera_type or "").strip().upper()
+    if connection_type == "ONVIF":
+        stream_url = discover_onvif_stream(
+            host,
+            port or 80,
+            username,
+            password,
+        )
+    elif connection_type in {"RTSP", "NVR", "OTHER"}:
+        result = find_working_rtsp_stream(
+            host,
+            port or 554,
+            username,
+            password,
+        )
+        stream_url = result["stream_url"]
+    elif connection_type == "LOCAL":
+        devices = discover_local_cameras()
+        if not devices:
+            raise CameraDiscoveryError("No local camera returned a video frame.")
+        stream_url = devices[0]["stream_url"]
+    else:
+        raise CameraDiscoveryError("Select a supported camera connection type.")
+
+    return {
+        "success": True,
+        "reachable": True,
+        "stream_url": stream_url,
+        "message": "Camera connected successfully.",
+    }
 
 
 def _is_rtsp_port_reachable(host, port):
